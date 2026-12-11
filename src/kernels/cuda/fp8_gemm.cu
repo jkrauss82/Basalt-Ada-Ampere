@@ -6,6 +6,8 @@
 
 #include <cuda.h>
 
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 
 namespace basalt::kernels {
@@ -102,14 +104,6 @@ __global__ __launch_bounds__(Threads, 2) void fp8_a8_quantize_kernel(const In* _
     if (tid == 0) scales[token] = scale;
 }
 
-struct LinearF32Output {
-    float* data;
-    std::int32_t rows;
-    __device__ __forceinline__ void store(int row, int token, float value) const {
-        data[static_cast<std::int64_t>(token) * rows + row] = value;
-    }
-};
-
 // The plain projection: NInfer's RTX 5090 tile tiers (32x64 for short windows, 64x128 mid, 128x128 bulk).
 using Thin = Fp8A8TmaMmaSchedule<32, 64, 128, 1, 2, 3, 2>;
 using Mid = Fp8A8TmaMmaSchedule<64, 128, 128, 2, 4, 3, 1>;
@@ -128,6 +122,14 @@ void check(const Fp8A8Gemm& g) {
 }
 
 #if BASALT_CUDA_CC >= 120
+struct LinearF32Output {
+    float* data;
+    std::int32_t rows;
+    __device__ __forceinline__ void store(int row, int token, float value) const {
+        data[static_cast<std::int64_t>(token) * rows + row] = value;
+    }
+};
+
 template <class Output>
 void gemm(const Fp8A8Gemm& g, Output out, cudaStream_t s) {
     const Fp8A8Operands p{g.x, g.x_scales, g.w, reinterpret_cast<const __nv_bfloat16*>(g.w_scales), g.rows, g.k, g.tokens};
@@ -143,7 +145,7 @@ void gemm(const Fp8A8Gemm& g, Output out, cudaStream_t s) {
     } else
         launch_fp8_a8_tma_mma<Bulk>(p, out, LinearIdentityEpilogue{}, s);
 }
-#else
+#elif BASALT_CUDA_CC >= 89
 constexpr int kAdaBt = 64, kAdaBr = 128, kAdaBk = 64, kAdaSt = 2;
 constexpr int kAdaWt = 2, kAdaWr = 2, kAdaNt = kAdaWt * kAdaWr * 32;
 constexpr int kAdaWtok = kAdaBt / kAdaWt, kAdaWrow = kAdaBr / kAdaWr;
@@ -331,7 +333,18 @@ void launch_ada_gemm(const Fp8A8Gemm& g, void* y, cudaStream_t s, const float* b
     fp8_a8_gemm_ada_kernel<Mode><<<tok_tiles * row_tiles, kAdaNt, 0, s>>>(args);
     FP8_TMA_CUDA_CHECK(cudaGetLastError());
 }
-#endif  // BASALT_CUDA_CC >= 120
+#endif  // BASALT_CUDA_CC architecture branches
+}  // namespace
+
+namespace {
+#if BASALT_CUDA_CC < 89
+// The FP8 tensor-core GEMMs need sm_89 or newer. A pre-Ada build still has to link these entry points because
+// callers select them from pack data, so fail loudly instead of linking an FP8 kernel that cannot run.
+[[noreturn]] void fp8_requires_sm89(const char* fn) {
+    throw std::runtime_error(std::string("basalt: ") + fn + " is the FP8 tensor-core path and this build targets a "
+                             "pre-Ada GPU; build for sm_89 or newer, or use a BF16 hyper-connection pack");
+}
+#endif
 }  // namespace
 
 void fp8_a8_quantize_bf16(const std::uint16_t* x, int k, int tokens, std::uint8_t* codes, float* scales, void* stream) {
@@ -349,8 +362,10 @@ void fp8_a8_gemm_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream) {
     check(g);
 #if BASALT_CUDA_CC >= 120
     gemm(g, LinearBf16Output{reinterpret_cast<__nv_bfloat16*>(y), g.rows}, (cudaStream_t) stream);
-#else
+#elif BASALT_CUDA_CC >= 89
     launch_ada_gemm<AdaFp8Mode::BF16>(g, y, (cudaStream_t) stream);
+#else
+    fp8_requires_sm89("fp8_a8_gemm_bf16");
 #endif
 }
 
@@ -358,8 +373,10 @@ void fp8_a8_gemm_f32(const Fp8A8Gemm& g, float* y, void* stream) {
     check(g);
 #if BASALT_CUDA_CC >= 120
     gemm(g, LinearF32Output{y, g.rows}, (cudaStream_t) stream);
-#else
+#elif BASALT_CUDA_CC >= 89
     launch_ada_gemm<AdaFp8Mode::F32>(g, y, (cudaStream_t) stream);
+#else
+    fp8_requires_sm89("fp8_a8_gemm_f32");
 #endif
 }
 
@@ -386,8 +403,10 @@ void fp8_a8_swiglu_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream_) {
         launch.template operator()<Fp8A8TmaMmaSchedule<64, 128, 128, 2, 4, 2, 2>>();
     else
         launch.template operator()<Fp8A8TmaMmaSchedule<128, 128, 128, 4, 4, 2, 1>>();
-#else
+#elif BASALT_CUDA_CC >= 89
     launch_ada_gemm<AdaFp8Mode::SwiGlu>(g, y, (cudaStream_t) stream_);
+#else
+    fp8_requires_sm89("fp8_a8_swiglu_bf16");
 #endif
 }
 
@@ -407,8 +426,10 @@ void fp8_a8_shared_down_f32(const Fp8A8Gemm& g, const float* beta, const float* 
         using S = Fp8A8TmaMmaSchedule<64, 128, 128, 2, 4, 2, 2>;
         launch_fp8_a8_tma_mma<S>(p, out, SharedA8Epilogue{}, stream, nullptr);
     }
-#else
+#elif BASALT_CUDA_CC >= 89
     launch_ada_gemm<AdaFp8Mode::SharedDown>(g, y, (cudaStream_t) stream_, beta, routed);
+#else
+    fp8_requires_sm89("fp8_a8_shared_down_f32");
 #endif
 }
 

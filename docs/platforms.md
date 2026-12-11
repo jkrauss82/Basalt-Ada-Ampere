@@ -8,6 +8,10 @@ The main card is this build's Blackwell (sm_120 on x86-64, sm_121 on Arm64), wit
 computes experts (`gpu-mode peer`, [GPUs](configuration/gpus.md#an-older-peer-card)); every other path and every other
 architecture is Blackwell-only.
 
+An `sm_89` (Ada) build of this fork serves Ada cards as the main GPU (`-DCMAKE_CUDA_ARCHITECTURES=89`). Pre-Ada Ampere
+cards (sm_86, e.g. RTX A6000) build experimentally the same way, without the FP8 and NVFP4 tensor-core paths (that hardware does
+not exist before Ada); such a build serves a BF16 hyper-connection pack — see [building](building.md#cuda-architectures).
+
 | | Linux | Windows | Linux Arm64 | Windows Arm64 |
 | --- | --- | --- | --- | --- |
 | OS | x86-64, AVX2 (AVX-512 used when present) | Windows 10 1903+ x64 | Armv8.2 with the dot product, an integrated sm_121 GPU | Windows 11 Arm64, the same integrated sm_121 GPU |

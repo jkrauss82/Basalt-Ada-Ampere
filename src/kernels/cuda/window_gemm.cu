@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -16,6 +17,16 @@
 #include "basalt/log.hpp"
 
 namespace basalt::kernels::wgemm {
+namespace detail {
+
+__global__ void unsupported_window_format(Args) {
+    printf("basalt: this window GEMM's weight format (F8 or NVFP4) requires the FP8 / FP4 tensor cores, "
+           "sm_89 or newer\n");
+    asm volatile("trap;\n");
+}
+
+}  // namespace detail
+
 namespace {
 
 using detail::Args;

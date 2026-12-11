@@ -16,11 +16,23 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
+#include <string>
 #include "basalt/log.hpp"
 
 namespace basalt::prefill::fp4 {
 namespace {
 
+#if BASALT_CUDA_CC >= 89
+void ck(cudaError_t e, const char* what) {
+    if (e != cudaSuccess) {
+        basalt::log::error("basalt", "prefill fp4: %s: %s", what, cudaGetErrorString(e));
+        std::exit(1);
+    }
+}
+#endif
+
+#if BASALT_CUDA_CC >= 100
 constexpr int kRowsPerBlock = 128;
 constexpr int kKTile = 128;                         // values per pipeline stage
 constexpr int kStages = 4;
@@ -36,14 +48,6 @@ template <int TM> __host__ __device__ constexpr int stages() { return TM == 1 ? 
 template <int TM> __host__ __device__ constexpr int smem_bytes() { return stages<TM>() * (TM * kBlockTiles * kAStage + kBStage); }
 constexpr int kThreads = 256;
 
-void ck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill fp4: %s: %s", what, cudaGetErrorString(e));
-        std::exit(1);
-    }
-}
-
-#if BASALT_CUDA_CC >= 100
 __device__ __forceinline__ uint32_t smem_addr(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
 
 __device__ __forceinline__ void ldmatrix_x4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
@@ -2427,6 +2431,42 @@ void run_batch(const Batch&, void*) {
     basalt::log::error("basalt", "prefill fp4: run_batch requires sm_100+");
     std::exit(1);
 }
+void warm() {}
+
+#else
+// NVFP4 execution needs the FP4 / FP8 tensor cores, sm_89 or newer. A pre-Ada build keeps the sizing helpers
+// (plain arithmetic the planner and buffer allocation may still ask for) and fails loudly on every execution
+// entry point, which the route selects from pack data.
+[[noreturn]] void fp4_requires_sm89(const char* fn) {
+    throw std::runtime_error(std::string("basalt: prefill::fp4::") + fn + " is the NVFP4 tensor-core path and this "
+                             "build targets a pre-Ada GPU; build for sm_89 or newer");
+}
+}  // namespace
+
+size_t a4_bytes(int64_t rows, int64_t cols, int) { return (size_t) rows * (size_t) cols * sizeof(uint16_t); }
+size_t scale_count(int64_t rows, int experts) { return (size_t) ((rows + kTileTokens - 1) / kTileTokens + experts) * kTileTokens; }
+size_t token_bytes(int64_t tokens, int64_t cols) { return (size_t) tokens * (size_t) cols * sizeof(uint16_t); }
+
+void plan(const int32_t*, int, int32_t*, void*) { fp4_requires_sm89("plan"); }
+void plan_blocks(const int32_t*, int, int32_t*, int32_t*, void*, int32_t*) { fp4_requires_sm89("plan_blocks"); }
+void rebase(const int32_t*, int, int32_t*, void*) { fp4_requires_sm89("rebase"); }
+void quantize(const float*, const int32_t*, const int32_t*, const int32_t*, int, void*, float*, int64_t, int64_t,
+              int64_t, void*, bool) { fp4_requires_sm89("quantize"); }
+void quantize_f16(const uint16_t*, const int32_t*, const int32_t*, int, void*, float*, int64_t, int64_t, int64_t, void*) {
+    fp4_requires_sm89("quantize_f16");
+}
+void quantize_tokens(const float*, int64_t, int64_t, int64_t, void*, float*, void*, bool) { fp4_requires_sm89("quantize_tokens"); }
+void quantize_tokens_f16(const uint16_t*, int64_t, int64_t, int64_t, void*, float*, void*) {
+    fp4_requires_sm89("quantize_tokens_f16");
+}
+void run(const Product&, void*) { fp4_requires_sm89("run"); }
+void gather_tails(const Product&, size_t, float*, void*) { fp4_requires_sm89("gather_tails"); }
+int run_length(const Group&, int, int64_t) { fp4_requires_sm89("run_length"); }
+void run_experts(const Group&, int, int, void*) { fp4_requires_sm89("run_experts"); }
+int run_group(const Group&, int64_t, void*) { fp4_requires_sm89("run_group"); }
+void run_batch(const Batch&, void*) { fp4_requires_sm89("run_batch"); }
+bool batch_supported() { return false; }
+bool tma_fits(int, int) { return false; }
 void warm() {}
 
 #endif  // BASALT_CUDA_CC >= 100 / >= 89

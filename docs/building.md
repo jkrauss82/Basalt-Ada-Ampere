@@ -60,6 +60,17 @@ An unknown id, an empty value or no value stops the configure and names the vali
 -DBASALT_MODELS="qwen4exp;deepseek41;qwen35" to load it`. The value is kept in the build folder's cache: to change it, pass the option again (`-DBASALT_MODELS=all` goes back to every
 model).
 
+## CUDA architectures
+
+`-DCMAKE_CUDA_ARCHITECTURES` takes a single value, which selects the card the build serves as its main GPU: `89`
+(RTX 40-series, what the fork targets), `120`/`121` (Blackwell), or `86` (pre-Ada Ampere: RTX A6000, RTX 30-series) as an
+experimental build. `-DPEER_ADA=ON` / `-DPEER_AMPERE=ON` adds the peer kernels for the other card on top; `PEER_AMPERE` is
+rejected for an `sm_86` main build, since there would be no Ampere card left to be the peer.
+
+An `sm_86` build compiles the FP8 and NVFP4 tensor-core paths out — that hardware does not exist before Ada — so those
+routines refuse their calls at runtime and the entry points fail loudly. Serve an Ampere card with a BF16 hyper-connection
+pack, which routes around them; see [platforms](platforms.md).
+
 ## Tests
 
 Configure with `-DBUILD_TESTING=ON`, build, and run `ctest --test-dir build`.

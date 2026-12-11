@@ -28,13 +28,17 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
+#include <string>
 
 #include "basalt/log.hpp"
 
 namespace basalt::prefill::fp8 {
 namespace {
 
+#if BASALT_CUDA_CC >= 89
 constexpr int MAX_SEG = 3;
+#endif
 
 void ck(const char* what) {
     const cudaError_t e = cudaGetLastError();
@@ -44,6 +48,7 @@ void ck(const char* what) {
     }
 }
 
+#if BASALT_CUDA_CC >= 89
 struct Seg {
     const float* scale;
     void* dst;
@@ -59,6 +64,7 @@ __device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, 
 __device__ __forceinline__ void ldsm2(unsigned& r0, unsigned& r1, unsigned a) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];\n" : "=r"(r0), "=r"(r1) : "r"(a));
 }
+#endif
 
 #if BASALT_CUDA_CC >= 100
 constexpr int BT = 128, BR = 256, BK = 128, ST = 2;     // tokens, weight rows, K per stage, stages
@@ -338,7 +344,7 @@ __global__ void __launch_bounds__(NT, 1) gemm_kernel(const __grid_constant__ Arg
             }
     }
 }
-#else
+#elif BASALT_CUDA_CC >= 89
 constexpr int BT = 64, BR = 128, BK = 64, ST = 2;
 constexpr int WT = 2, WR = 2, NT = WT * WR * 32;
 constexpr int WTOK = BT / WT, WROW = BR / WR;
@@ -700,7 +706,7 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
         gemm_kernel<false><<<(unsigned) (tiles * p.tok_tiles), NT, SMEM, (cudaStream_t) stream>>>(p);
     ck("gemm");
 }
-#else
+#elif BASALT_CUDA_CC >= 89
 void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* act, int64_t rows, Epilogue epi, void* stream) {
     if (rows <= 0 || nseg < 1) return;
     if (nseg > MAX_SEG || w_cols % 64 != 0) {
@@ -733,6 +739,13 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     else
         gemm_kernel_ada<false><<<(unsigned) (tiles * p.tok_tiles), NT, 0, (cudaStream_t) stream>>>(p);
     ck("gemm");
+}
+#else
+// The FP8 tensor cores need sm_89 or newer; a pre-Ada build still has to link this entry point because callers
+// select it from pack data, so fail loudly instead of launching an FP8 kernel it cannot run.
+void gemm_segmented(const Segment*, int, int64_t, const void*, int64_t, Epilogue, void*) {
+    throw std::runtime_error("basalt: prefill::fp8::gemm_segmented is the FP8 tensor-core path and this build targets a "
+                             "pre-Ada GPU; build for sm_89 or newer, or use a BF16 hyper-connection pack");
 }
 #endif
 
