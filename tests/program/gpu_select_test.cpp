@@ -213,8 +213,33 @@ int main() {
         CHECK_STR(cards(pick("1,0", v, "split")), "1,0");
         CHECK_STR(cards(pick("", v)), "0");
     }
+    // sm_86 as the build's own capability (an sm_86 build): every Ampere card is an own card, so main, peer,
+    // split and tensor all take them and no peer flag is needed. (PEER_AMPERE cannot even be on for an sm_86
+    // main build -- configure refuses that combination.) In every other build the sm_86 card is a foreign
+    // peer instead, covered by the block below.
+    if constexpr (basalt::core::kCudaCC == 86) {
+        const std::vector<GpuCard> v = {card(0, "RTX A6000", 8, 6, 936, 48), card(1, "RTX 3090", 8, 6, 936, 24),
+                                        card(2, "RTX A4000", 8, 6, 432, 12)};
+        CHECK(pick("all", v, "peer").error.empty());
+        CHECK_STR(cards(pick("all", v, "peer")), "0,1,2");
+        CHECK(pick("all", v, "split").error.empty());
+        CHECK(pick("all", v, "tensor").error.empty());
+        CHECK_STR(cards(pick("2,1,0", v, "split")), "2,1,0");
+        CHECK_STR(pick("1", v).error, "");
+        CHECK_STR(cards(pick("1,0", v, "peer")), "1,0");
+        GpuChoice c = pick("", v);
+        CHECK_STR(cards(c), "0");
+        CHECK_STR(c.warning, "GPU 1 (RTX 3090), GPU 2 (RTX A4000) unused; to use more cards set gpu (0,1 or all) and gpu-mode");
+        // check_gpu_modes' peer-arch guard only fires for cards that are not this build's arch, so an own
+        // sm_86 card runs peer without the peer_ada flag
+        GpuChoice two;
+        two.cards = {0, 1};
+        two.mode = GpuMode::Peer;
+        CHECK_STR(check_gpu_modes(two, "Hy4-flash", GpuModes{4, 0, 0}, v), "");
+        CHECK_STR(check_gpu_modes(two, "Qwen3.8-Flash-Next", GpuModes{4, 8, 0, true}, v), "");
+    }
     // Four mixed cards, one of them Ampere (sm_86): accepted as peer with PEER_AMPERE, rejected otherwise.
-    {
+    if constexpr (basalt::core::kCudaCC != 86) {
         const std::vector<GpuCard> v = {card(0, "RTX 5070 Ti", kOursMajor, kOursMinor, 896, 16), card(1, "RTX 3090", 8, 6, 936, 24),
                                         card(2, "RTX 5090", kOursMajor, kOursMinor, 1792, 32), card(3, "RTX 5060 Ti", kOursMajor, kOursMinor, 448, 16)};
 #if defined(BASALT_PEER_AMPERE)
