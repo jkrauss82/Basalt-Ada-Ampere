@@ -941,6 +941,9 @@ if(PEER_ADA)
     PROPERTIES COMPILE_OPTIONS "--generate-code=arch=compute_89,code=sm_89")
 endif()
 if(PEER_AMPERE)
+  if(BASALT_CUDA_CC EQUAL 86)
+    message(FATAL_ERROR "PEER_AMPERE compiles the peer kernels for sm_86; the main build is already sm_86, so there is no Ampere card left to be the peer")
+  endif()
   add_compile_definitions(BASALT_PEER_AMPERE=1)
   set_property(SOURCE
     src/models/qwen4exp/kernels/dec_moe.cu
