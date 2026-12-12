@@ -100,8 +100,16 @@ struct Prefill::Run::Chunk::Experts {
     const int mmq_dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
     const int mmq_ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;   // the up rows' type
     // NVFP4 experts: FP4 block-scaled tensor cores, read in place from the blobs
+#if BASALT_CUDA_CC >= 89
     const bool fp4_l = use_mmq && lay.native && mmq_gt == GGML_TYPE_NVFP4 && mmq_dt == GGML_TYPE_NVFP4 &&
                        lay.fmt[(size_t) l].tail != 0 && T >= FP4_MIN_TOKENS;
+#else
+    // Below sm_89 there are no FP4 tensor cores: the fp4 kernels end at fp4_requires_sm89() (moe_fp4.cu), so
+    // the NVFP4 experts stay on MMQ instead - it reads the same blobs in place (its NVFP4 tiles widen the E2M1
+    // codes exactly and carry the E4M3 sub-scales in FP32) against the per-token q8_1 activations, the same
+    // contract it already serves below FP4_MIN_TOKENS.
+    const bool fp4_l = false;
+#endif
     const bool fused_nat = use_mmq && stream_all && lay.native && fused::native_supported(mmq_gt, mmq_dt, mmq_ut);
     const bool fused_l = (use_mmq && stream_all && !lay.native && fused::enabled()) || fused_nat;
     // GPU-grouped host-sync-free flat NVFP4 path: eliminates per-layer cudaStreamSynchronize and CPU scatter.
