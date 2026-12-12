@@ -231,7 +231,7 @@ bool decode_drafter(Model& m, std::string& err) {
 #if BASALT_CUDA_CC < 89
         // Below sm_89 the drafter's matrices stay Q8 planes (the in_place route below): the FP4 paths have no reader
         // there, and every draft is verified exactly either way
-        if (!q8(l)) return in_place(l);
+        return in_place(l);
 #else
         if (!q8(l) || !kernels::nvfp4p::fits(l.rows, l.cols)) return in_place(l);
 #endif
