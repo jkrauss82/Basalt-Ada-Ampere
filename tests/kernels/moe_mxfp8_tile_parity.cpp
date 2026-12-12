@@ -106,6 +106,11 @@ int main() {
         std::printf("no CUDA device: skipped\n");
         return 77;
     }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("moe_mxfp8_tile_parity: no sm_89+ device (this is an MXFP8 test); skipped\n");
+        return 77;
+    }
     const size_t mat_gu = (size_t) F * (H / 128) * 132, mat_d = (size_t) H * (F / 128) * 132;
     const size_t blob = 2 * mat_gu + mat_d;
     std::printf("MXFP8 expert tiles: hidden %d, expert width %d, %d experts, %d used; blob %zu bytes\n", H, F, E, K, blob);

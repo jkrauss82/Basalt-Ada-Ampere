@@ -108,6 +108,16 @@ float bf16_to_f(uint16_t b) { return u2f((uint32_t) b << 16); }
 }  // namespace
 
 int main() {
+    int ndev = 0;
+    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
+        std::printf("no CUDA device: skipped\n");
+        return 77;
+    }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("moe_ffn_parity: no sm_89+ device (this is an NVFP4 W4A16 test); skipped\n");
+        return 77;
+    }
     const size_t blob = moe::blob_bytes(H, F), tail_at = moe::tail_offset(H, F);
     const size_t mat_bytes = (size_t) F * (H / 64) * 36;                  // gate (and up, and down: the same size)
     std::printf("qwen35moe expert kernels: hidden %d, expert width %d, %d experts, %d used; blob %zu bytes\n", H, F, E, K, blob);
