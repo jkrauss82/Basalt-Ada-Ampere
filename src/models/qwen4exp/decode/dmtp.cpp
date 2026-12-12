@@ -87,6 +87,17 @@ std::vector<Shape> layer_shapes(const DmtpConfig& c, int64_t N) {
 }
 constexpr size_t kBigMats = 7;
 
+// The drafter's rounded big-projection format. NVFP4 needs the sm_89+ window-gemm tensor cores; below that the
+// big projections round to Q8 instead (the same Q8 path the small matrices already take), so a pack that asks
+// for NVFP4 drafting still runs on Ampere. Drafting only — the choice cannot change the output.
+wg::Format dmtp_rounded_big() {
+#if BASALT_CUDA_CC < 89
+    return wg::Format::Q8;
+#else
+    return wg::Format::Nvfp4;
+#endif
+}
+
 // The device bytes of a matrix in format f.
 uint64_t mat_bytes(wg::Format f, int64_t rows, int64_t K) {
     return f == wg::Format::Nvfp4 ? kernels::nvfp4p::bytes(rows, K) : f == wg::Format::Q8 ? q8_bytes(rows, K)
@@ -260,7 +271,7 @@ uint64_t DmtpDrafter::plan_bytes(const DmtpConfig& c, const ModelGeometry& g, in
     const uint64_t taps = (uint64_t) kTapRows * c.targets.size() * N * (4 + 2);
     const uint64_t scratch = kernels::gqa_decode_scratch_floats(cells + 64, c.block, c.n_head) * 4;
     if (wf != DmtpWeights::Bf16) {   // the rounded projections in place of their BF16
-        const wg::Format big = wg::Format::Nvfp4, small = wg::Format::Q8;
+        const wg::Format big = dmtp_rounded_big(), small = wg::Format::Q8;
         const int64_t NT = (int64_t) c.targets.size(), wide = (int64_t) c.hc * N, lr = c.hc_lowrank, cr = c.cond_rank;
         uint64_t bf = (uint64_t) N * N * NT * 2, rounded = mat_bytes(small, N, N * NT);   // fc
         const std::vector<Shape> sh = layer_shapes(c, N);
@@ -287,7 +298,7 @@ uint64_t DmtpDrafter::plan_bytes(const DmtpConfig& c, const ModelGeometry& g, in
                        wg::Format::Bf16, wg::Format::Bf16, p0, t0);
         lane_workspace(N, c.hc_lowrank, c.cond_rank, (int64_t) c.hc * N, (int64_t) c.targets.size(), KV,
                        (int64_t) c.n_head * c.head_dim, c.ff, N / c.conv_group, c.rank, c.hc, c.block, kTapRows,
-                       wg::Format::Nvfp4, wg::Format::Q8, p1, t1);
+                       dmtp_rounded_big(), wg::Format::Q8, p1, t1);
         const uint64_t ws0 = (p0 + t0) * 4, ws1 = (p1 + t1) * 4;
         uint64_t staging = q8_bytes(N, N * (int64_t) c.targets.size());
         for (const Shape& sh : layer_shapes(c, N)) staging = std::max(staging, q8_bytes(sh.rows, sh.K));
@@ -374,7 +385,7 @@ bool DmtpDrafter::load(const FileRange& section, const Json& meta, const ModelGe
     const int64_t N = n_embd_, AQ = (int64_t) c_.n_head * c_.head_dim, KV = (int64_t) c_.n_kv * c_.head_dim, HD = c_.head_dim;
     const int64_t hc = c_.hc, wide = hc * N, lr = c_.hc_lowrank, cr = c_.cond_rank;
     const int NT = (int) c_.targets.size(), groups = (int) (N / c_.conv_group), B = c_.block, R = kTapRows;
-    big_ = wf == DmtpWeights::Nvfp4 ? wg::Format::Nvfp4 : wg::Format::Bf16;
+    big_ = wf == DmtpWeights::Nvfp4 ? dmtp_rounded_big() : wg::Format::Bf16;
     small_ = wf == DmtpWeights::Nvfp4 ? wg::Format::Q8 : wg::Format::Bf16;
     std::vector<uint8_t> host((size_t) section.bytes);
     if (!read_range_at(section, 0, host.data(), section.bytes, err)) return false;
@@ -637,7 +648,8 @@ bool DmtpDrafter::load(const FileRange& section, const Json& meta, const ModelGe
     if (!ok) { err = "dmtp: out of device memory for its workspace"; return false; }
     if (cudaGetLastError() != cudaSuccess) { err = "dmtp: load failed on the device"; return false; }
     if (wf == DmtpWeights::Nvfp4)
-        basalt::log::info("basalt dmtp", "dmtp: projections rounded at load to NVFP4 (fc, convolutions, mixers and conditioner Q8)");
+        basalt::log::info("basalt dmtp", "dmtp: projections rounded at load to %s (fc, convolutions, mixers and conditioner Q8)",
+                          big_ == wg::Format::Nvfp4 ? "NVFP4" : "Q8");
     loaded_ = true;
     return true;
 }
