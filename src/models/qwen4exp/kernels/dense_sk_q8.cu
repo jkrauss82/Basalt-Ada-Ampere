@@ -6,6 +6,7 @@
 //
 // The super-block visit order and per-block float accumulation reproduce dense_tc's layout tree (one, tile, split1,
 // split2) term for term, so every output column at any window width (> 8) is bitwise identical to dense_tc at T = 1.
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/log.hpp"
@@ -363,9 +364,16 @@ void dispatch_q8_tree(const void* w0, float* y0, int n0, const void* w1, float* 
 
 bool dense_sk_q8_supported(int n_in, int ncols, int n_out0, int n_out1, const void* w0, const void* w1,
                            const void* x) noexcept {
+#if BASALT_CUDA_CC >= 89
     return n_in > 0 && n_in % 512 == 0 && ncols > 8 && ncols <= 65535 * 32 && n_out0 >= 1 &&
            (w1 == nullptr || n_out1 >= 1) && w0 != nullptr && ((uintptr_t) w0 & 15) == 0 &&
            (w1 == nullptr || ((uintptr_t) w1 & 15) == 0) && x != nullptr && ((uintptr_t) x & 15) == 0;
+#else
+    // The wide-window Q8_0 kernel exists only on sm_89+: below that its body __trap()s. Report it unsupported so a
+    // wide Q8_0 window falls back to the sm_86-capable dense_tc tile path (bitwise identical, per the kernel header).
+    (void) n_in; (void) ncols; (void) n_out0; (void) n_out1; (void) w0; (void) w1; (void) x;
+    return false;
+#endif
 }
 
 void dense_sk_q8(DenseTcLayout layout, const void* w0, float* y0, int n_out0, const void* w1, float* y1, int n_out1,
