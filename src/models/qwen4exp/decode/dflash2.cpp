@@ -11,6 +11,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
+#include "basalt/artifact/dequant.hpp"
 #include "basalt/kernels/head_topk.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_segs.hpp"
@@ -74,6 +75,17 @@ float bf16_to_f32(uint16_t h) {
     std::memcpy(&f, &u, 4);
     return f;
 }
+
+#if BASALT_CUDA_CC < 89
+// Ampere-only: the NVFP4->Q8 drafter conversion rounds dequantized floats to BF16 before requantizing.
+uint16_t f32_to_bf16(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    const uint32_t lsb = (u >> 16) & 1u;
+    u += 0x7FFFu + lsb;  // round-to-nearest-even into the high 16 bits
+    return (uint16_t)(u >> 16);
+}
+#endif
 
 }  // namespace
 
@@ -357,6 +369,54 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         }
         return d;
     };
+#if BASALT_CUDA_CC < 89
+    // Ampere has no NVFP4 tensor cores, so dequantize the drafter's NVFP4-plane projections to Q8
+    // here at load instead: every draft is verified exactly by the main model, so the only effect is
+    // the acceptance rate, and Q8 reads half the bytes per value of the BF16 alternative. Returns a
+    // fresh device Q8-planes buffer (tracked by dev()/allocs_) or nullptr on failure (err is set).
+    auto nvfp4_to_q8 = [&](const uint8_t* planes, int64_t rows, int64_t K, float global) -> uint8_t* {
+        const int64_t nblocks = rows * K / 64;                  // ggml NVFP4 blocks: 36 B per 64 values
+        const size_t block_bytes = (size_t) nblocks * 36;
+        const size_t q8_bytes = (size_t) (rows * K) / 32 * 34;  // Q8_0 blocks == Q8 planes (17/16 · rows · K)
+        uint8_t* blocks_dev = nullptr;
+        uint8_t* q8_blocks_dev = nullptr;
+        auto fail = [&](const char* msg) -> uint8_t* {
+            if (blocks_dev) cudaFree(blocks_dev);
+            if (q8_blocks_dev) cudaFree(q8_blocks_dev);
+            err = msg;
+            ok = false;
+            return nullptr;
+        };
+        if (cudaMalloc(&blocks_dev, block_bytes) != cudaSuccess ||
+            cudaMalloc(&q8_blocks_dev, q8_bytes) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return fail("dflash2: the NVFP4->Q8 drafter conversion ran out of device memory");
+        }
+        kernels::nvfp4p::to_blocks(planes, rows, K, blocks_dev, nullptr);
+        std::vector<uint8_t> blocks(block_bytes);
+        if (cudaMemcpy(blocks.data(), blocks_dev, block_bytes, cudaMemcpyDeviceToHost) != cudaSuccess)
+            return fail("dflash2: the NVFP4->Q8 drafter readback failed");
+        cudaFree(blocks_dev);
+        blocks_dev = nullptr;
+        std::vector<float> values((size_t) rows * K);
+        for (int64_t b = 0; b < nblocks; ++b) {
+            float dequant[64];
+            basalt::dequantize_nvfp4(blocks.data() + (size_t) b * 36, dequant);
+            for (int j = 0; j < 64; ++j) values[(size_t) b * 64 + j] = dequant[j] * global;
+        }
+        std::vector<uint16_t> bf16(values.size());
+        for (size_t i = 0; i < values.size(); ++i) bf16[i] = f32_to_bf16(values[i]);
+        std::vector<uint8_t> q8_blocks(q8_bytes);
+        quantize_bf16_q8_0(bf16.data(), (uint64_t) values.size(), q8_blocks.data());
+        if (cudaMemcpy(q8_blocks_dev, q8_blocks.data(), q8_bytes, cudaMemcpyHostToDevice) != cudaSuccess)
+            return fail("dflash2: the NVFP4->Q8 drafter upload failed");
+        uint8_t* result = (uint8_t*) dev(q8_bytes, ok);  // persistent, freed with the drafter
+        if (result == nullptr) return fail("dflash2: the NVFP4->Q8 drafter conversion ran out of device memory");
+        wg::q8_planes(q8_blocks_dev, rows, K, result, nullptr);
+        cudaFree(q8_blocks_dev);
+        return result;
+    };
+#endif
     // a projection as stored: BF16 rows, NVFP4 planes (its FP32 scale in the record), or Q8_0 blocks laid out as Q8 planes
     // in place
     void* q8_tmp = nullptr;
@@ -378,6 +438,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
                 err = "dflash2: NVFP4 tensor " + name + " lacks its scale or has a shape the engine does not run";
                 return m;
             }
+#if BASALT_CUDA_CC >= 89
             const float v = (float) sc->num();
             float* d = (float*) dev(sizeof(float), ok);
             if (!ok || cudaMemcpy(d, &v, sizeof v, cudaMemcpyHostToDevice) != cudaSuccess) {
@@ -387,6 +448,16 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
             m.scale = d;
             m.fmt = wg::Format::Nvfp4;
             return m;
+#else
+            // Ampere has no NVFP4 tensor cores, so these projections would trap. Dequantize them to Q8
+            // at load: every draft is verified exactly by the main model, so this only costs acceptance
+            // rate, and Q8 reads half the bytes of the BF16 alternative.
+            uint8_t* q8 = nvfp4_to_q8(w, rows, K, (float) sc->num());
+            if (q8 == nullptr) return m;  // nvfp4_to_q8 set err
+            m.w = q8;
+            m.fmt = wg::Format::Q8;
+            return m;
+#endif
         }
         const size_t n = (size_t) (rows * K) / 32 * 34;
         if (n > q8_cap) {
@@ -595,6 +666,9 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     size_t need_p = 0, need_t = 0;
     auto need = [&](int64_t K, std::initializer_list<int64_t> rows, int T) {
         for (wg::Format f : {wg::Format::Bf16, wg::Format::Q8, wg::Format::Nvfp4}) {
+#if BASALT_CUDA_CC < 89
+            if (f == wg::Format::Nvfp4) continue;  // Ampere has no NVFP4 kernel; planning it divides by its zero tile
+#endif
             wg::Call cl;
             cl.fmt = f;
             cl.K = K;
