@@ -14,9 +14,10 @@ const Kernel& q8(int nt);
 const Kernel& nvfp4(int nt);
 const Kernel& nvfp4_swiglu(int nt);
 
-/// The window product for a weight format this build does not target: F8 and NVFP4 need the sm_89 or newer
-/// tensor cores, and a build compiled for an older compute capability links these callers to this instead, so the
-/// first product of such a format traps on the device rather than launching an FP8 or FP4 kernel it cannot run.
+/// The window product for a weight format this build does not target: NVFP4 planes have no reader below sm_89, and a
+/// build compiled for an older compute capability links these callers to this instead, so the first product of such a
+/// format traps on the device rather than launching a kernel it cannot run.  F8 no longer passes through here: its
+/// products dequantize to bf16 and run on sm_80 and newer (window_gemm_sliced.cuh).
 __global__ void unsupported_window_format(Args);
 
 template <int F, int RS, int NM, int CH, int ST, int NT, int MW, int CS = 1> Kernel make_kernel() {

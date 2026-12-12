@@ -16,7 +16,7 @@ Fork issues and pull requests: [KurrynDev13/Basalt-Ada](https://github.com/Kurry
 
 ## Requirements
 
-- Linux x86-64 (AVX2 or AVX-512) or Windows 10/11 x64, with an NVIDIA Ada Lovelace GPU (`sm_89`, RTX 40-series); pre-Ada Ampere cards (`sm_86`, e.g. RTX A6000) build experimentally with a BF16 hyper-connection pack (the FP8/NVFP4 tensor-core paths are not part of an `sm_86` build).
+- Linux x86-64 (AVX2 or AVX-512) or Windows 10/11 x64, with an NVIDIA Ada Lovelace GPU (`sm_89`, RTX 40-series); pre-Ada Ampere cards (`sm_86`, e.g. RTX A6000) build experimentally: NVFP4 weights go through MMQ (converted to blocks at load), BF16, Q8 and FP8 decode windows run natively; the FP8 prefill / NVFP4 tensor-core paths are not part of an `sm_86` build.
 - CUDA 13.
 - CMake 3.24+ and Ninja, GCC 13+ (Linux) or Visual Studio 2022+ (Windows), Python 3.12+, and enough system RAM for experts that do not fit in VRAM.
 

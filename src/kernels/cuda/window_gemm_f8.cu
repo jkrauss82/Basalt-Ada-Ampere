@@ -22,19 +22,14 @@ template <int KW, int NT> Kernel make_sliced() {
     return k;
 }
 
-#if BASALT_CUDA_CC >= 89
+// The F8 products dequantize E4M3 codes to bf16 in registers (narrow_bf16.cuh - the integer route below sm_89, no FP8
+// conversion instruction) and multiply on the bf16 tensor cores, so the same sliced kernels run on sm_80 and newer.
 const Kernel& f8(int kw, int nt) {
     static const Kernel k[3][4] = {{make_sliced<2, 1>(), make_sliced<2, 2>(), make_sliced<2, 4>(), make_sliced<2, 8>()},
                                    {make_sliced<4, 1>(), make_sliced<4, 2>(), make_sliced<4, 4>(), make_sliced<4, 8>()},
                                    {make_sliced<8, 1>(), make_sliced<8, 2>(), make_sliced<8, 4>(), make_sliced<8, 8>()}};
     return k[kw > 4 ? 2 : kw > 2 ? 1 : 0][nt > 4 ? 3 : nt > 2 ? 2 : nt > 1 ? 1 : 0];
 }
-#else
-const Kernel& f8(int, int) {
-    static const Kernel k{.fn = unsupported_window_format, .threads = 32, .smem = 0, .rs = 0, .ch = 0, .nm = 0};
-    return k;
-}
-#endif
 
 const Kernel& bf16(int nt) {
     constexpr int B = (int) Format::Bf16;

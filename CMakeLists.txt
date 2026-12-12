@@ -1574,10 +1574,10 @@ add_executable(window_gemm_two_gpu tests/kernels/window_gemm_two_gpu.cpp)
 target_link_libraries(window_gemm_two_gpu PRIVATE window_gemm kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME window_gemm_two_gpu COMMAND window_gemm_two_gpu)
 set_tests_properties(window_gemm_two_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
-# the FP8 and FP4 codes as bf16x2 (narrow_bf16.cuh): the direct cvt (CUDA 13.2+) and the f16 route, every input.
-# This is an sm_89-or-newer test: both routes convert e4m3/e2m1 with a cvt instruction the tensor cores first got on
-# Ada, so nothing below sm_89 can compile it, and a BF16 pack never calls these helpers -- it is not part of an
-# sm_86 build at all (as the FP8/FP4 kernel paths are not).
+# the FP8 and FP4 codes as bf16x2 (narrow_bf16.cuh): the direct cvt (CUDA 13.2+), the f16 route and the pre-Ada
+# integer route, every input.  This stays an sm_89-or-newer test: it checks the integer route against the f16 route,
+# and only sm_89+ compiles the f16 route.  An sm_86 build exercises the integer route end to end through the F8
+# window kernels (window_gemm_parity covers those on every architecture).
 if(BASALT_CUDA_CC GREATER_EQUAL 89)
   add_executable(narrow_bf16_parity tests/kernels/narrow_bf16_parity.cu)
   set_target_properties(narrow_bf16_parity PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})

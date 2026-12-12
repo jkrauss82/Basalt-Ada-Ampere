@@ -4,7 +4,9 @@
 // Every E4M3 and E2M1 value is exact in bf16.  `cvt.rn.bf16x2.e4m3x2` and `cvt.rn.bf16x2.e2m1x2` (one instruction
 // each) need PTX ISA 9.2, CUDA 13.2: the ptxas of CUDA 13.0 and 13.1 rejects them.  There the codes go to f16x2
 // (`cvt.rn.f16x2.*`, also exact) and each half widens through f32 to bf16, which gives the same bits, NaNs included.
-// tests/kernels/narrow_bf16_parity.cu compares the two ways on every input.
+// Below sm_89 neither cvt exists (the FP8 conversions came with Ada), so E4M3 codes go to f32 by exact integer
+// reconstruction (`e4m3x2_bf16x2_via_int`) and widen the same way; E2M1 has always had its integer route.  tests/
+// kernels/narrow_bf16_parity.cu compares the ways on every input.
 #pragma once
 
 #include <cuda_runtime.h>
@@ -41,6 +43,33 @@ __device__ __forceinline__ unsigned e4m3x2_bf16x2_via_f16(unsigned x) {
     const unsigned short v = (unsigned short) x;
     asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(f) : "h"(v));
     return f16x2_bf16x2(f);
+}
+
+/// two E4M3 bytes (the low 16 bits of x, the low byte the lower half) as bf16x2 through exact integer reconstruction -
+/// no FP8 conversion exists below sm_89.  Each byte becomes the f32 of its exact value (E4M3 normals
+/// (1 + m/8) x 2^(e - 7), e = 15 with m < 7 included, up to 448; a subnormal m x 2^-9 normalised by hand; 0x7F / 0xFF
+/// the f32 NaN), and the widening to bf16 is the cvt via_f16 ends with - every E4M3 value is exact in bf16, so the
+/// rounding of it is a no-op and the bits are via_f16's.
+__device__ __forceinline__ unsigned e4m3x2_bf16x2_via_int(unsigned x) {
+    unsigned f[2];
+#pragma unroll
+    for (int half = 0; half < 2; ++half) {
+        const unsigned v = (x >> (8 * half)) & 0xffu, s = (v >> 7) & 1u, e = (v >> 3) & 0xfu, m = v & 7u;
+        unsigned b;
+        if (e == 0u && m == 0u)
+            b = s << 31;                                              // +/- 0
+        else if (e == 0u) {                                           // m x 2^-9: value = 2^p (1 + (m - 2^p) / 2^p)
+            const unsigned p = m >= 4u ? 2u : m >= 2u ? 1u : 0u;
+            b = (s << 31) | ((118u + p) << 23) | ((m - (1u << p)) << (23 - p));
+        } else if (e == 0xfu && m == 7u)
+            b = (s << 31) | 0x7fc00000u;                              // E4M3's NaN
+        else
+            b = (s << 31) | ((e + 120u) << 23) | (m << 20);           // (1 + m/8) x 2^(e - 7)
+        f[half] = b;
+    }
+    unsigned h;
+    asm("cvt.rn.bf16x2.f32 %0, %1, %2;" : "=r"(h) : "f"(__uint_as_float(f[1])), "f"(__uint_as_float(f[0])));
+    return h;
 }
 
 /// the four bytes of w, each two E2M1 codes (the low nibble the lower half), as bf16x2 through f16x2
@@ -81,6 +110,8 @@ __device__ __forceinline__ unsigned e4m3x2_bf16x2(unsigned x) {
     const unsigned short v = (unsigned short) x;
     asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(h) : "h"(v));
     return h;
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+    return e4m3x2_bf16x2_via_int(x);   // no FP8 conversion below Ada: exact integer reconstruction
 #else
     return e4m3x2_bf16x2_via_f16(x);
 #endif

@@ -20,8 +20,7 @@ namespace basalt::kernels::wgemm {
 namespace detail {
 
 __global__ void unsupported_window_format(Args) {
-    printf("basalt: this window GEMM's weight format (F8 or NVFP4) requires the FP8 / FP4 tensor cores, "
-           "sm_89 or newer\n");
+    printf("basalt: this window GEMM's weight format (NVFP4 planes) has no reader below sm_89 in this build\n");
     asm volatile("trap;\n");
 }
 

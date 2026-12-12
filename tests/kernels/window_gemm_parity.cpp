@@ -34,9 +34,9 @@ std::mt19937 rng(7);
 int fails = 0;
 constexpr int R = wg::kRows;
 
-// FP8 E4M3 and NVFP4 are converted and multiplied by instructions that first appear on Ada (sm_89),
-// so those sections of this test run only on sm_89+ and skip cleanly on older cards; the BF16 and Q8
-// window paths are supported on every architecture this test is built for.
+// NVFP4 planes are converted and multiplied by instructions that first appear on Ada (sm_89), so that section of
+// this test runs only on sm_89+ and skips cleanly on older cards; the F8, BF16 and Q8 window paths run on every
+// architecture this test is built for (F8's products dequantize to bf16, sm_80+).
 bool have_sm89() {
     static int cached = -1;
     if (cached < 0) {
@@ -45,7 +45,7 @@ bool have_sm89() {
     }
     return cached != 0;
 }
-bool fmt_needs_sm89(wg::Format f) { return f == wg::Format::F8 || f == wg::Format::Nvfp4; }
+bool fmt_needs_sm89(wg::Format f) { return f == wg::Format::Nvfp4; }   // F8 dequantizes to bf16, sm_80+
 
 float e4m3(uint8_t b) {
     __nv_fp8_e4m3 v;
@@ -841,21 +841,22 @@ int main(int argc, char** argv) {
     }
     for (const Shape& sh : kShapes) {
         if (fmt_needs_sm89(sh.fmt) && !have_sm89()) {
-            std::printf("%-24s skipped: FP8/NVFP4 needs sm_89+\n", sh.name);
+            std::printf("%-24s skipped: NVFP4 needs sm_89+\n", sh.name);
             continue;
         }
         parity(sh);
     }
-    const bool s89 = have_sm89();
-    if (s89) parity_swiglu(17408, 5120);      // NVFP4
-    if (s89) parity_multi();                  // FP8
-    if (s89) parity_row_scales(8192, 5120);   // FP8
+    parity_multi();                           // F8 - every architecture
+    parity_row_scales(8192, 5120);            // F8 - every architecture
     parity_q8(5120, 5120);                    // Q8 - every architecture
+    parity_packs();                           // norm_pack - every architecture
     parity_drafter_rounding(6144, 2048, "drafter gate 6144x2048");  // BF16 + Q8 (NVFP4 guarded inside)
     parity_drafter_rounding(2048, 6144, "drafter down 2048x6144");
-    if (s89) parity_drafter_ffn(2048, 6144);  // NVFP4
-    if (s89) parity_packs();                  // FP8
-    if (!s89) std::printf("FP8 E4M3 / NVFP4 sections skipped: this GPU is not sm_89+\n");
+    if (have_sm89()) {
+        parity_swiglu(17408, 5120);           // NVFP4
+        parity_drafter_ffn(2048, 6144);       // NVFP4
+    } else
+        std::printf("NVFP4 sections skipped: this GPU is not sm_89+\n");
     std::printf("%s\n", fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;
 }

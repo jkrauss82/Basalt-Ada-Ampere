@@ -67,9 +67,10 @@ model).
 experimental build. `-DPEER_ADA=ON` / `-DPEER_AMPERE=ON` adds the peer kernels for the other card on top; `PEER_AMPERE` is
 rejected for an `sm_86` main build, since there would be no Ampere card left to be the peer.
 
-An `sm_86` build compiles the FP8 and NVFP4 tensor-core paths out — that hardware does not exist before Ada — so those
-routines refuse their calls at runtime and the entry points fail loudly. Serve an Ampere card with a BF16 hyper-connection
-pack, which routes around them; see [platforms](platforms.md).
+An `sm_86` build lacks the FP8 and NVFP4 conversion hardware — that does not exist before Ada — so the NVFP4 paths are
+compiled out: NVFP4 matrices become MMQ blocks at load, and FP8 prefill (the NVIDIA pack variant) still refuses its calls
+at runtime. BF16, Q8 and FP8 decode windows run natively (the FP8 codes dequantize to bf16 in registers), so an Ampere
+card serves packs through MMQ; see [platforms](platforms.md).
 
 ## Tests
 
