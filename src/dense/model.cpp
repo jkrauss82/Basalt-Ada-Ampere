@@ -228,7 +228,13 @@ bool decode_drafter(Model& m, std::string& err) {
     // The drafter's big products (gate, up, down, q, o) in NVFP4 planes, rounded from its Q8_0 at load: the drafts' precision
     // only (every draft is verified exactly, so the output does not change); about half the bytes a pass reads.
     auto to_fp4 = [&](Linear& l) -> bool {
+#if BASALT_CUDA_CC < 89
+        // Below sm_89 the drafter's matrices stay Q8 planes (the in_place route below): the FP4 paths have no reader
+        // there, and every draft is verified exactly either way
+        if (!q8(l)) return in_place(l);
+#else
         if (!q8(l) || !kernels::nvfp4p::fits(l.rows, l.cols)) return in_place(l);
+#endif
         const size_t n = bytes(l);
         tmp_bytes = std::max(tmp_bytes, n);
         void* sc = nullptr;
@@ -249,7 +255,12 @@ bool decode_drafter(Model& m, std::string& err) {
     for (BlockDrafter::Layer& D : bd.layers) {
         for (Linear* l : {&D.gate, &D.up, &D.down, &D.q, &D.o}) ok = ok && to_fp4(*l);
         for (Linear* l : {&D.conv_a, &D.conv_f}) ok = ok && in_place(*l);
-        if (kernels::nvfp4p::fits(D.k.rows, D.k.cols) && kernels::nvfp4p::fits(D.v.rows, D.v.cols)) {
+#if BASALT_CUDA_CC < 89
+        const bool kv_fp4 = false;   // k and v stay Q8 planes below sm_89 (the FP4 paths have no reader; the copy route below)
+#else
+        const bool kv_fp4 = kernels::nvfp4p::fits(D.k.rows, D.k.cols) && kernels::nvfp4p::fits(D.v.rows, D.v.cols);
+#endif
+        if (kv_fp4) {
             // k and v as NVFP4 copies (prompt chunks read their blocks), so q, k and v stay one call
             for (Linear* l : {&D.k, &D.v}) {
                 void* p = nullptr;
@@ -463,9 +474,62 @@ void Model::vision_detach() {
 
 // A routed-expert model's dense matrices (Q8_0 blocks, which prompt chunks read through MMQ) as Q8 planes on the window gemm for
 // decode windows, which it reads in a fraction of MMQ's time: copies, made once the weights have landed (attach_drafter).  Other
-// models read the weights as they are.
+// models read the weights as they are — below sm_89 an NVFP4-plane matrix becomes MMQ's blocks instead (planes_to_blocks).
 namespace {
+// Below sm_89 the FP4 tensor cores' planes have no reader: MMQ's NVFP4 instance reads the same bytes as ggml blocks,
+// and the generic MMQ paths — prompt chunks and decode windows alike — already read those.  So convert every planes
+// matrix to blocks at load and the layer's type routes it to MMQ: W4A8-int, the Ampere route (w4-prefill-port-spec).
+// The bytes are the same length (a matrix converts in place through a copy) and this runs before the decode windows
+// copy m.w, so they inherit the blocks and the new type; sm_89+ keeps the planes and the function does not exist there.
+#if BASALT_CUDA_CC < 89
+bool planes_to_blocks(Model& m, std::string& err) {
+    int n = 0;
+    const auto convert = [&](Linear& l) -> bool {
+        if (l.type != kTypeNvfp4Planes || l.w == nullptr) return true;
+        const int64_t rows = l.rows, cols = l.cols;
+        const size_t bytes = kernels::nvfp4p::bytes(rows, cols);
+        void* tmp = nullptr;
+        if (cudaMalloc(&tmp, bytes) != cudaSuccess) {
+            err = m.o.arch + ": out of device memory converting an NVFP4-plane matrix to blocks (" +
+                  std::to_string(bytes) + " B)";
+            return false;
+        }
+        bool ok = basalt::core::device_copy(tmp, l.w, bytes, cudaMemcpyDeviceToDevice) == cudaSuccess;
+        if (ok) {
+            kernels::nvfp4p::to_blocks(tmp, rows, cols, const_cast<void*>(l.w), nullptr);
+            ok = cudaDeviceSynchronize() == cudaSuccess;
+        }
+        cudaFree(tmp);
+        if (!ok) {
+            err = m.o.arch + ": converting an NVFP4-plane matrix to blocks failed";
+            return false;
+        }
+        l.type = kTypeNvfp4Blocks;
+        ++n;
+        return true;
+    };
+    for (Layer& L : m.w.layers)
+        for (Linear* l : {&L.qkv, &L.z, &L.out, &L.q, &L.k, &L.v, &L.o, &L.gate, &L.up, &L.down})
+            if (!convert(*l)) return false;
+    if (m.w.mtp.present) {
+        if (!convert(m.w.mtp.fc)) return false;
+        for (Linear* l : {&m.w.mtp.layer.qkv, &m.w.mtp.layer.z, &m.w.mtp.layer.out, &m.w.mtp.layer.q, &m.w.mtp.layer.k,
+                          &m.w.mtp.layer.v, &m.w.mtp.layer.o, &m.w.mtp.layer.gate, &m.w.mtp.layer.up, &m.w.mtp.layer.down})
+            if (!convert(*l)) return false;
+    }
+    if (n > 0)
+        basalt::log::info("basalt dense",
+                          "%s: %d NVFP4-plane matrices converted to MMQ blocks at load (W4A8-int: the FP4 tensor cores' "
+                          "planes need sm_89+)",
+                          m.o.arch.c_str(), n);
+    return true;
+}
+#endif
+
 bool decode_planes(Model& m, std::string& err) {
+#if BASALT_CUDA_CC < 89
+    if (!planes_to_blocks(m, err)) return false;
+#endif
     if (m.g.moe_experts > 0) {   // each routed-expert layer's blob addresses, for the decode windows' expert plans
         const size_t E = (size_t) m.g.moe_experts, blob = kernels::moe::blob_bytes(m.g.n_embd, m.g.moe_ff);
         auto table = [&](Layer& L) {
@@ -539,12 +603,34 @@ bool decode_planes(Model& m, std::string& err) {
                 kernels::nvfp4p::from_f8(w, rs, nv, cols, p, (float*) sc, nullptr);
                 return true;
             });
+#if BASALT_CUDA_CC < 89
+            // sm_86: a second step converts the planes the from_f8 step makes to MMQ blocks.  The type is written now,
+            // before any step runs, so ready_products registers the head's blocks with MMQ; nothing reads them until
+            // the steps land.
+            void* p2 = nullptr;
+            if (cudaMalloc(&p2, kernels::nvfp4p::bytes(nv, cols)) != cudaSuccess) {
+                err = m.o.arch + ": out of device memory for the drafter's head NVFP4 blocks";
+                return false;
+            }
+            m.owned.push_back(p2);
+            steps.push_back([=](void*) {
+                kernels::nvfp4p::to_blocks(p, nv, cols, p2, nullptr);
+                return true;
+            });
+            m.mtp_head = hd;
+            m.mtp_head.w = p2;
+            m.mtp_head.rows = nv;
+            m.mtp_head.type = kTypeNvfp4Blocks;
+            m.mtp_head.scale = (const float*) sc;
+            m.mtp_head.row_scales = nullptr;
+#else
             m.mtp_head = hd;
             m.mtp_head.w = p;
             m.mtp_head.rows = nv;
             m.mtp_head.type = kTypeNvfp4Planes;
             m.mtp_head.scale = (const float*) sc;
             m.mtp_head.row_scales = nullptr;
+#endif
         }
     }
     // the window gemm's workspace for these calls (each matrix alone and the groups a layer runs together)
@@ -625,6 +711,7 @@ bool Model::ready_products(std::string& err) {
     if (o.drafter == Drafter::Mtp) all.push_back(&w.mtp.layer);
     std::vector<const Linear*> ls = {&w.head};
     if (o.drafter == Drafter::Mtp) ls.push_back(&w.mtp.fc);
+    if (mtp_head.w) ls.push_back(&mtp_head);   // below sm_89 its rows are MMQ blocks; the sm_89+ planes are skipped below
     if (o.drafter == Drafter::Block) {
         for (const Linear& l : w.dflash.fc) ls.push_back(&l);
         for (const BlockDrafter::Layer& D : w.dflash.layers)
