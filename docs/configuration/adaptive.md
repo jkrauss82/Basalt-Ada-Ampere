@@ -21,13 +21,9 @@ slots still depend on when each arrives.
 | `peer-adapt-swaps` | `adapt-swaps` | Same, on the peer's link. `0` freezes the peer tier. |
 | `adapt-decay` | 0.85 (0.7 with `gpu-mode split`) | Lower follows topic changes sooner. Higher keeps a long-run placement. |
 | `expert-profile-save` | off | Saves the placement; a continuing workload starts on it, a different one starts wrong. |
-| `expert-profile-save-every` | 10 minutes | With a save path and adaptive swapping enabled, the next generation request after this interval saves the learned placement before reading its prompt. Use `0` to save only on shutdown. |
-
-An idle server does not wake up to write a profile. The periodic check waits for routing counts from earlier work.
-Graceful shutdown still saves the profile even when the interval has not elapsed.
 
 `hit=` in the `done` line counts only the main card's VRAM lookups, so a higher `hit` is not always faster. Compare `tg`.
 
 ## Cadence
 
-A long cadence is what hurts: the first round of a fresh engine and every topic change wait for it. Small rounds can win where the card is small, since each round moves fewer experts over the link. [basalt-probe](../probe.md) tries these values on your machine, small rounds included.
+A long cadence is what hurts: the first round of a fresh engine and every topic change wait for it. Small rounds can win where the card is small, since each round moves fewer experts over the link.
