@@ -597,18 +597,23 @@ static inline void chunk_attn(Model& m, const Layer& L, uint16_t* kc, uint16_t* 
     if (cells_only) {
         chunk_act(m, b.xn, L.k.type, H, T, s);
         gemm(m, L.k, b.k, T, s);
+        if (L.k.scale) kernels::scale_values(b.k, L.k.scale, (int64_t) T * L.k.rows, s);
         if (L.v.type != L.k.type) chunk_act(m, b.xn, L.v.type, H, T, s);
         gemm(m, L.v, b.v, T, s);
+        if (L.v.scale) kernels::scale_values(b.v, L.v.scale, (int64_t) T * L.v.rows, s);
         kernels::attn_qk_prepare(nullptr, b.k, b.v, nullptr, L.k_norm, g.eps, g.rope, b.pos, T, 0, g.n_kv, nullptr, kc, vc, pos, s,
                                  256, true, 0, nullptr, q8, far_kv);
         return;
     }
     chunk_act(m, b.xn, L.q.type, H, T, s);
     gemm(m, L.q, b.qfull, T, s);
+    if (L.q.scale) kernels::scale_values(b.qfull, L.q.scale, (int64_t) T * L.q.rows, s);
     if (L.k.type != L.q.type) chunk_act(m, b.xn, L.k.type, H, T, s);
     gemm(m, L.k, b.k, T, s);
+    if (L.k.scale) kernels::scale_values(b.k, L.k.scale, (int64_t) T * L.k.rows, s);
     if (L.v.type != L.k.type) chunk_act(m, b.xn, L.v.type, H, T, s);
     gemm(m, L.v, b.v, T, s);
+    if (L.v.scale) kernels::scale_values(b.v, L.v.scale, (int64_t) T * L.v.rows, s);
     kernels::attn_qk_prepare(b.qfull, b.k, b.v, L.q_norm, L.k_norm, g.eps, g.rope, b.pos, T, g.n_head, g.n_kv, b.qo, kc, vc,
                              pos, s, 256, true, 0, nullptr, q8, far_kv);
     kernels::gqa_prompt_attn(b.qo, kc, vc, g.n_head, g.n_kv, pos, T, b.ao, s, prompt_cells(m, q8, pos + T, s), b.attn_split,
@@ -654,8 +659,10 @@ static inline void chunk_gdn(Model& m, SessionState& st, const Layer& L, int gi,
         kernels::rms_norm_rows(residual(b), L.attn_norm, b.xn, T, H, g.eps, s);
         chunk_act(m, b.xn, L.qkv.type, H, T, s);
         gemm(m, L.qkv, b.qkv, T, s);
+        if (L.qkv.scale) kernels::scale_values(b.qkv, L.qkv.scale, (int64_t) T * L.qkv.rows, s);
         if (L.z.type != L.qkv.type) chunk_act(m, b.xn, L.z.type, H, T, s);
         gemm(m, L.z, b.z, T, s);
+        if (L.z.scale) kernels::scale_values(b.z, L.z.scale, (int64_t) T * L.z.rows, s);
     }
     kernels::gdn_gating_proj(b.xn, L.w_ab, L.dt, L.ssm_a, b.gate, b.beta, T, HV, H, s);
     kernels::gdn_recurrence(state, hist, b.qkv, L.conv, b.gate, b.beta, b.z, L.gamma, g.eps, b.work, b.y, nullptr, T, s, g.gdn_gate, b.yn, nullptr, nullptr, HV);
