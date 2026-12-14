@@ -7,18 +7,13 @@
 namespace basalt::kernels::wgemm::detail {
 
 /// The kernel for windows of up to 8 (nt 1), 16 (nt 2), 32 (nt 4) or 64 (nt 8: two warps a row tile, four tiles each) rows.  Every nt of a kind has the same block shape;
-/// F8 with kw warps on K slices (window_gemm_sliced.cuh).
+/// F8 with kw warps on K slices (window_gemm_sliced.cuh).  Every format's products reach bf16 in registers and multiply
+/// on the bf16 tensor cores, so all five run on sm_80 and newer (narrow_bf16.cuh for the F8 / NVFP4 codes).
 const Kernel& f8(int kw, int nt);
 const Kernel& bf16(int nt);
 const Kernel& q8(int nt);
 const Kernel& nvfp4(int nt);
 const Kernel& nvfp4_swiglu(int nt);
-
-/// The window product for a weight format this build does not target: NVFP4 planes have no reader below sm_89, and a
-/// build compiled for an older compute capability links these callers to this instead, so the first product of such a
-/// format traps on the device rather than launching a kernel it cannot run.  F8 no longer passes through here: its
-/// products dequantize to bf16 and run on sm_80 and newer (window_gemm_sliced.cuh).
-__global__ void unsupported_window_format(Args);
 
 template <int F, int RS, int NM, int CH, int ST, int NT, int MW, int CS = 1> Kernel make_kernel() {
     using C = Cfg<F, RS, NM, CH, ST>;

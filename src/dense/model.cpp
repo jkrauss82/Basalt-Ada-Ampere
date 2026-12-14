@@ -125,12 +125,6 @@ void wgemm_need(const Geometry& g, int rows, size_t& partial, size_t& tickets) {
     partial = tickets = 0;
     for (const Shape& sh : shapes)
         for (const wg::Format f : {wg::Format::F8, wg::Format::Nvfp4, wg::Format::Bf16}) {
-#if BASALT_CUDA_CC < 89
-            // Below sm_89 the NVFP4 descriptor is empty (window_gemm_nvfp4.cu) and workspace_need divides by its
-            // zero rows-per-scale. Nothing dispatches that format there (NVFP4 matrices become MMQ blocks at
-            // load), so there is no workspace to size for it. F8's descriptor is whole on every architecture.
-            if (f == wg::Format::Nvfp4) continue;
-#endif
             if (sh.K <= 0 || sh.K % 256 != 0) continue;
             wg::Call c;
             c.fmt = f;

@@ -1,4 +1,7 @@
-﻿// src/prefill/fp4_dense_ada.cuh - Ada (sm_89) E2M1 quantizer and FP16 m16n8k16 GEMM/SwiGLU fallback.
+﻿// src/prefill/fp4_dense_ada.cuh - E2M1 / UE4M3 dequant and the FP16 m16n8k16 GEMM / SwiGLU route for the architectures
+// without the FP4 tensor cores: Ada (sm_89) down to Ampere (sm_86).  cp.async, ldmatrix, mma.sync m16n8k16 and the f16
+// arithmetic exist on sm_80; the one conversion instruction that needed Ada (cvt.rn.f16x2.e4m3x2, for the UE4M3 scales)
+// now comes from narrow_bf16.cuh, exact integer reconstruction below sm_89.
 #pragma once
 
 struct AdaParams {
@@ -15,18 +18,13 @@ struct AdaParams {
 };
 
 __device__ __forceinline__ uint32_t ada_su(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
-__device__ __forceinline__ uint32_t ada_ue4m3_f16x2(uint32_t sb) {
-    uint32_t d;
-    asm("{ .reg .b32 r, z; .reg .b16 t; prmt.b32 r, %1, 0, 0x4400; cvt.u16.u32 t, r; cvt.rn.f16x2.e4m3x2 %0, t;"
-        " and.b32 %0, %0, 0x7FFF7FFF; mov.b32 z, 0; max.f16x2 %0, %0, z; }" : "=r"(d) : "r"(sb));
-    return d;
-}
 __device__ __forceinline__ void ada_decode_16_f16(uint2 codes, uint8_t sb, uint4& out0, uint4& out1) {
     static constexpr uint16_t kE2M1[16] = {
         0x0000, 0x3800, 0x3c00, 0x3e00, 0x4000, 0x4200, 0x4400, 0x4600,
         0x8000, 0xb800, 0xbc00, 0xbe00, 0xc000, 0xc200, 0xc400, 0xc600,
     };
-    const uint32_t s2 = ada_ue4m3_f16x2(sb);
+    // narrow_bf16.cuh: the FP8 conversion on sm_89 and up, exact integer reconstruction below it
+    const uint32_t s2 = kernels::ue4m3_f16x2(sb);
     const __half2 sh = *reinterpret_cast<const __half2*>(&s2);
     auto cvt4 = [&](uint32_t u) -> uint4 {
         uint32_t d[4];

@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstdio>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -17,15 +16,6 @@
 #include "basalt/log.hpp"
 
 namespace basalt::kernels::wgemm {
-namespace detail {
-
-__global__ void unsupported_window_format(Args) {
-    printf("basalt: this window GEMM's weight format (NVFP4 planes) has no reader below sm_89 in this build\n");
-    asm volatile("trap;\n");
-}
-
-}  // namespace detail
-
 namespace {
 
 using detail::Args;

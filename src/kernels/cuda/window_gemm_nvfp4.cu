@@ -4,11 +4,14 @@
 #include "window_gemm_kernels.hpp"
 
 namespace basalt::kernels::wgemm::detail {
-#if BASALT_CUDA_CC >= 89
 namespace {
 constexpr int F = (int) Format::Nvfp4, CH = 256, ST = 4, MW = 1;
 }
 
+// The NVFP4 products dequantize their E2M1 codes and UE4M3 scales to bf16 in registers (narrow_bf16.cuh - below sm_89
+// by exact integer reconstruction, where no FP8 / FP4 conversion instruction exists) and multiply on the bf16 tensor
+// cores, so the same kernels run on sm_80 and newer: same kernel bodies, shapes-only kernel selection, same mma as
+// sm_89, and narrow_bf16_parity proves the pre-Ada and f16 dequant routes bit-identical.
 const Kernel& nvfp4(int nt) {
     static const Kernel k1 = make_kernel<F, 64, 1, CH, ST, 1, MW>(), k2 = make_kernel<F, 64, 1, CH, ST, 2, MW>(),
                         k4 = make_kernel<F, 64, 1, CH, ST, 4, MW>(), k8 = make_kernel<F, 64, 1, CH, ST, 8, MW>();
@@ -20,17 +23,5 @@ const Kernel& nvfp4_swiglu(int nt) {
                         k4 = make_kernel<F, 32, 2, CH, ST, 4, MW>(), k8 = make_kernel<F, 32, 2, CH, ST, 8, MW>();
     return nt > 4 ? k8 : nt > 2 ? k4 : nt > 1 ? k2 : k1;
 }
-#else
-namespace {
-Kernel unsupported() {
-    Kernel k;
-    k.fn = unsupported_window_format;
-    k.threads = 32;
-    return k;
-}
-}  // namespace
-const Kernel& nvfp4(int) { static const Kernel k = unsupported(); return k; }
-const Kernel& nvfp4_swiglu(int) { static const Kernel k = unsupported(); return k; }
-#endif
 
 }  // namespace basalt::kernels::wgemm::detail
