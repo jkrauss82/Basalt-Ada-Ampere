@@ -45,7 +45,7 @@ int64_t elastic_kv_floor(Context& context) {
     const bool split_same = *context.split_same;
     const int64_t kv_base = o.batch > 0 ? basalt::core::kElasticKvBaseBatch : basalt::core::kElasticKvBase;
     // (a dense model has no expert cache to give the unbacked cells' VRAM to: its K/V is backed whole)
-    return o.serve && !split_same && !g.dense() && o.kv_resident == 0 && !o.vram_elastic &&
+    return o.serve && !split_same && !g.dense() && !o.vram_elastic &&
            o.max_context > kv_base ? kv_base : 0;
 }
 
@@ -260,9 +260,11 @@ int sessions(Context& context) {
         std::vector<int> devs;
         ~KvReservoirGuard() { for (const int d : devs) basalt::core::KvArena::set_card_reservoir(d, nullptr); }
     } kv_reservoir_guard;
-    if (o.kv_floor != 0 && (kv_floor <= 0 || !basalt::core::vmm::supported())) {
-        basalt::log::info("basalt kv", "qwen4exp: --kv-pool %s: every session's KV is allocated whole at start and held, so "
-                             "the floor is held already", basalt::core::kv_floor_text(o.kv_floor).c_str());
+    if (o.kv_floor != 0 && (kv_floor <= 0 || o.kv_resident > 0 || !basalt::core::vmm::supported())) {
+        basalt::log::info("basalt kv", "qwen4exp: --kv-pool %s: %s, so "
+                             "the floor is held already", basalt::core::kv_floor_text(o.kv_floor).c_str(),
+                             o.kv_resident > 0 ? "streamed KV uses fixed VRAM pools"
+                                               : "every session's KV is allocated whole at start and held");
     } else if (o.kv_floor != 0) {
         for (size_t k = 0; k <= stages.size(); ++k) {
             const int dev = k == 0 ? 0 : stages[k - 1]->dev;

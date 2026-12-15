@@ -335,9 +335,14 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
     const int T = w.T, a = w.a;
     const char* fin = w.fin;
     if (w.reading) {   // the prompt read: its turn checkpoint, as the solo request takes it
-        if (sl.pend.empty() && sl.pend_check && !slot_turn_checkpoint(b)) {
-            std::printf("ERR saving a conversation checkpoint failed: %s\n", err.c_str());
-            return false;
+        if (sl.pend.empty()) {
+            if (sl.pend_check && !slot_turn_checkpoint(b)) {
+                std::printf("ERR saving a conversation checkpoint failed: %s\n", err.c_str());
+                return false;
+            }
+            const Clock::time_point now = Clock::now();
+            sl.pend_read_ms = std::chrono::duration<double, std::milli>(now - sl.t0).count();
+            sl.t0 = now;
         }
         sl.gap_armed = false;   // the first window after a read is not judged
         return true;
@@ -455,10 +460,15 @@ void Runtime::end_slot(int b, const char* fin) {
     // the request's expert lookups (hits, lookups, offloaded): the windows it ran in, shared ones counted for each slot
     const SlotTally* tl = stats.slot(b);
     const LookupCounts lc = tl != nullptr ? tl->look : LookupCounts{};
-    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-    std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld\n", b, (long long) sl.produced, fin, ms,
+    const Clock::time_point now = Clock::now();
+    if (!sl.pend.empty()) {
+        sl.pend_read_ms += std::chrono::duration<double, std::milli>(now - sl.t0).count();
+        sl.t0 = now;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(now - sl.t0).count();
+    std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld %.1f\n", b, (long long) sl.produced, fin, ms,
                 (long long) sl.drafts_accepted, (long long) sl.drafts_offered, (long long) sl.windows,
-                (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded);
+                (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded, sl.pend_read_ms);
     if (sl.decode_timing && sl.windows > 0) {
         const auto& timing = *sl.decode_timing;
         const auto adapt = slot_session(b).decode_adapt_stats();

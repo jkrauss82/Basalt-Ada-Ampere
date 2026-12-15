@@ -109,6 +109,13 @@ class EngineSlots:
             counts["windows"] = int(f[7])
         if len(f) >= 11 and all(x.isdigit() for x in f[8:11]):   # the request's expert lookups (none counted: all zero)
             counts.update(hits=int(f[8]), lookups=int(f[9]), offloaded=int(f[10]))
+        if len(f) >= 12:
+            try:
+                pend_ms = float(f[11])
+            except ValueError:
+                pend_ms = 0.0
+            if pend_ms > 0:
+                self.read_ms = getattr(self, "read_ms", 0.0) + pend_ms
         self.last = {**prev, **counts, "finish": f[3], "decode_ms": float(f[4]),
                      "generated": int(f[2]) if f[2].isdigit() else self.last.get("generated")}
 

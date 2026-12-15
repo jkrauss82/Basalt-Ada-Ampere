@@ -73,10 +73,12 @@ int main(int argc, char** argv) {
     if (a3b_mx8) { fmt[0] = {46, 46}; auto_layers.push_back(0); layers.clear(); }
     if (a3b_gsq) {   // representative GSQ-RCO i-quant down pairs at Qwen4-35B-A3B geometry
         fmt[0] = {18, 18}; fmt[1] = {16, 17}; fmt[2] = {21, 21}; fmt[3] = {22, 22}; fmt[4] = {19, 16};
-        auto_layers = {0, 1, 2, 3, 4}; stress_n = 0;
+        fmt[5] = {29, 21};
+        auto_layers = {0, 1, 2, 3, 4, 5}; stress_n = 0;
     } else if (a3b_kq) {   // the pairs of Unsloth's Qwen4-35B-A3B Q4_K_M / Q4_K_XL / Q6_K / Q8_0 files
         fmt[0] = {12, 13}; fmt[1] = {23, 13}; fmt[2] = {12, 14}; fmt[3] = {13, 14}; fmt[4] = {14, 14}; fmt[5] = {8, 8};
-        auto_layers = {0, 1, 2, 3, 4, 5}; stress_n = 0;
+        fmt[6] = {12, 12}; fmt[7] = {13, 13}; fmt[8] = {13, 12};
+        auto_layers = {0, 1, 2, 3, 4, 5, 6, 7, 8}; stress_n = 0;
     } else if (kq) {
         fmt[0] = {12, 7}; fmt[1] = {12, 8}; fmt[2] = {13, 8}; fmt[3] = {8, 8}; fmt[4] = {14, 8};
         fmt[5] = {16, 6}; fmt[6] = {22, 6}; fmt[7] = {18, 6}; fmt[8] = {23, 6};

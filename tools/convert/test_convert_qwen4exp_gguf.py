@@ -230,6 +230,8 @@ class Bf16ProjTest(unittest.TestCase):
         w_f32 = (rng.standard_normal((16, 64)) * 0.2).astype(np.float32)
         w_bf16 = ((w_f32.view(np.uint32) >> 16) & 0xFFFF).astype("<u2")
         g.add_raw("blk.0.attn_k.weight", [64, 16], "BF16", w_bf16.tobytes())
+        g.add_raw("blk.0.attn_v.weight", [64, 16], "BF16", w_bf16.tobytes())
+        g.add_raw("blk.0.attn_q.weight", [64, 16], "BF16", w_bf16.tobytes())
         gate = rng.standard_normal((2, 64)).astype(np.float32)
         gate = ((gate.view(np.uint32) >> 16) << 16).view(np.float32)   # F32 values BF16 holds exactly
         g.add_f32("blk.0.ffn_gate_inp.weight", gate)
@@ -261,7 +263,7 @@ class Bf16ProjTest(unittest.TestCase):
             convert.export_tokenizer = orig_exp
             return out, gguf
 
-    def test_bf16_attn_k_quantizes_to_q8_0_and_verifies(self):
+    def test_bf16_attn_k_and_v_stay_bf16_while_other_native_projs_quantize_to_q8_0(self):
         import verify_pack
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -269,12 +271,20 @@ class Bf16ProjTest(unittest.TestCase):
             mf = ModelFile(str(out))
             meta = json.loads(mf.read("meta"))
             tk = meta["tensors"]["blk.0.attn_k.weight"]
-            self.assertEqual((tk["type"], tk["type_id"], tk["shape"]), ("Q8_0", 8, [64, 16]))
-            self.assertEqual(tk["bytes"], (64 * 16 // 32) * 34)
+            tv = meta["tensors"]["blk.0.attn_v.weight"]
+            self.assertEqual((tk["type"], tk["type_id"], tk["shape"]), ("BF16", 30, [64, 16]))
+            self.assertEqual(tk["bytes"], 64 * 16 * 2)
+            self.assertEqual((tv["type"], tv["type_id"], tv["shape"]), ("BF16", 30, [64, 16]))
+            self.assertEqual(tv["bytes"], 64 * 16 * 2)
+            tq = meta["tensors"]["blk.0.attn_q.weight"]
+            self.assertEqual((tq["type"], tq["type_id"], tq["shape"]), ("Q8_0", 8, [64, 16]))
+            self.assertEqual(tq["bytes"], (64 * 16 // 32) * 34)
             idx = {r.split()[0]: r.split() for r in mf.read("dense.index").decode().splitlines() if r and not r.startswith("#")}
-            self.assertEqual(idx["blk.0.attn_k.weight"][2], "0")
+            self.assertEqual(idx["blk.0.attn_q.weight"][2], "0")
             convs = {r["name"]: r for r in meta["conversions"]["tensors"]}
-            self.assertEqual(convs["blk.0.attn_k.weight"]["dst_type"], "Q8_0")
+            self.assertNotIn("blk.0.attn_k.weight", convs)
+            self.assertNotIn("blk.0.attn_v.weight", convs)
+            self.assertEqual(convs["blk.0.attn_q.weight"]["dst_type"], "Q8_0")
             self.assertTrue(verify_pack.verify(str(out), str(gguf), workers=1))
 
     def test_bf16_attn_k_stays_bf16_and_verifies(self):
