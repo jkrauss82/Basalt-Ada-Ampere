@@ -4,8 +4,10 @@
 #include <cuda_fp8.h>
 #include <cstdint>
 // src/kernels/cuda/fp4_cvt.cuh - the E2M1 / E4M3 -> FP16 conversions, shared by the tile experts (expert_tile.cuh) and
-// the v3 prompt attention (qsa_prompt_attn.cu) and the decode verify attention (qsa_dec_attn.cu). cvt.rn.f16x2.e2m1x2 / cvt.rn.f16x2.e4m3x2 exist only on the arch- and
-// family-specific targets, so only translation units built for BASALT_CUDA_ARCH_A include this header.
+// the v3 prompt attention (qsa_prompt_attn.cu) and the decode verify attention (qsa_dec_attn.cu). cvt.rn.f16x2.e2m1x2 /
+// cvt.rn.f16x2.e4m3x2 exist only on the arch- and family-specific targets, so only translation units built for
+// BASALT_CUDA_ARCH_A include this header — and only when nvcc builds them with -gencode arch=compute_<cc>a,code=sm_<cc>a
+// (cmake/target_arch.cmake): a bare -arch=sm_<cc>a also compiles plain compute_<cc> PTX, whose ptxas rejects them.
 
 namespace basalt::kernels {
 

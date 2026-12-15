@@ -30,7 +30,11 @@ foreach(_a IN LISTS CMAKE_CUDA_ARCHITECTURES)
   endif()
   set(BASALT_CUDA_CC ${_base})
 endforeach()
-# the architecture of the targets that use the FP4 / block-scaled tensor-core instructions
+# the architecture of the targets that use the FP4 / block-scaled tensor-core instructions.  The `-real` / `a` suffix is what
+# makes nvcc emit `-gencode arch=compute_120a,code=sm_120a`: those instructions (`cvt.rn.f16x2.e2m1x2`, the QSA tile forms)
+# exist only on such a target.  Hand-compiling one of these translation units with `-arch=sm_120a` asks for that SASS *and*
+# for plain `compute_120` PTX, and the second pass' ptxas rejects the instructions ("Feature 'cvt.f16x2.e2m1x2' not supported
+# on .target 'sm_120'") — a failure that describes the flag, never the code.  Use -gencode arch=compute_<cc>a,code=sm_<cc>a.
 if(BASALT_CUDA_CC LESS 90)
   set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}-real")
 else()
