@@ -666,6 +666,20 @@ void run(const Product& p, void* stream) {
     basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
     std::exit(1);
 }
+// The two activation quantizers the MMQ path calls whatever the expert format is (moe_mmq.cu: quantize()'s
+// kMxfp8 branch and its swiglu_clamped_quantize() branch), so they must exist in a pre-sm_89 link even though
+// a pre-Ada build can never reach them: the MXFP8 route is chosen from the pack's formats, and MXFP8 experts
+// need the FP8 tensor cores.  Loud, like the ones above.
+void quantize_rows(const float*, const int32_t*, int64_t, int64_t, int64_t, void*, void*) {
+    basalt::log::error("basalt", "prefill mxfp8 quantize_rows needs the FP8 tensor cores; this build targets a "
+                                 "pre-Ada GPU, so the MXFP8 expert route cannot run - build for sm_89 or newer");
+    std::exit(1);
+}
+void swiglu_clamped_quantize(const float*, const float*, int64_t, int64_t, float, void*, void*) {
+    basalt::log::error("basalt", "prefill mxfp8 swiglu_clamped_quantize needs the FP8 tensor cores; this build "
+                                 "targets a pre-Ada GPU, so the MXFP8 expert route cannot run - build for sm_89 or newer");
+    std::exit(1);
+}
 #endif  // BASALT_CUDA_CC >= 89
 
 }  // namespace basalt::prefill::mxfp8

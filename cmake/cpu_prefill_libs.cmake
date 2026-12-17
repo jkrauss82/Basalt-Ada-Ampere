@@ -235,7 +235,12 @@ target_include_directories(prefill_mxfp8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_link_libraries(prefill_mxfp8 PUBLIC core ${_gpu_runtime_target})
 # MMQ's MXFP8 products run on this GEMM
 target_link_libraries(mmq PUBLIC prefill_mxfp8)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND BASALT_CUDA_CC GREATER_EQUAL 89)
+  # These two drive the MXFP8 prefill GEMM, which is the FP8 block-scaled MMA route and only
+  # compiles from sm_89 up: moe_mxfp8.cu's pre-sm_89 branch fails loud on every entry point, so a
+  # pre-Ada build would only measure the failure.  Out of the test run below sm_89, exactly like
+  # narrow_bf16_parity.  MMQ's architecture-independent MXFP8 decode reference path is unaffected
+  # and stays covered by dec_moe_parity_a3b_mxfp8.
   add_executable(moe_mxfp8_test tests/kernels/moe_mxfp8_test.cpp)
   target_link_libraries(moe_mxfp8_test PRIVATE prefill_mxfp8 ${_gpu_runtime_target})
   basalt_gpu_test(NAME moe_mxfp8_test COMMAND moe_mxfp8_test)
