@@ -119,6 +119,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     }
     if (argc >= 2 && std::strcmp(argv[1], "serve") == 0) return serve_subcommand(argc, argv);
     if (argc >= 2 && std::strcmp(argv[1], "doctor") == 0) return doctor_subcommand(argc, argv);
+    if (argc >= 2 && std::strcmp(argv[1], "config") == 0) return config_subcommand(argc, argv);
     basalt::platform::install_crash_handler();
     // if memory runs out the kernel ends this process first, not the rest of the machine
     basalt::platform::prefer_oom_victim();
@@ -150,11 +151,13 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
         if (const auto code = parse_options(argc, argv, *out, adapter)) return *code;
     }
     CommonOptions& o = *out;
-    if (adapter != nullptr) {
-        if (o.gpu_plan) o.plan_spec = adapter->planned_spec(o);
+    // the dry run (--gpu-plan) generates nothing: no token ids and no grammar forms
+    if (adapter != nullptr && o.gpu_plan) {
+        o.plan_spec = adapter->planned_spec(o);
+    } else if (adapter != nullptr) {
         pack_tokens(*adapter, o);
         // nothing would end a reply
-        if (o.eos_ids.empty() && o.generates && !o.gpu_plan && (o.serve || (o.max_new > 0 && o.stop_eos))) {
+        if (o.eos_ids.empty() && o.generates && (o.serve || (o.max_new > 0 && o.stop_eos))) {
             basalt::log::error("basalt", "this pack names no end-of-text token: give --eos-ids");
             return 2;
         }

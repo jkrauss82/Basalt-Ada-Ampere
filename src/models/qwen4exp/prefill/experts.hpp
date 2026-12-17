@@ -109,7 +109,9 @@ struct Prefill::Run::Chunk::Experts {
     // contract it already serves below FP4_MIN_TOKENS.
     const bool fp4_l = false;
 #endif
-    const bool fused_nat = use_mmq && stream_all && lay.native && fused::native_supported(mmq_gt, mmq_dt, mmq_ut);
+    const bool fused_nat = use_mmq && stream_all && lay.native &&
+                           fused::native_supported(mmq_gt, mmq_dt, mmq_ut, lay.fmt[(size_t) l].n_embd,
+                                                   lay.fmt[(size_t) l].n_ff);
     const bool fused_l = (use_mmq && stream_all && !lay.native && fused::enabled()) || fused_nat;
     // GPU-grouped host-sync-free flat NVFP4 path: eliminates per-layer cudaStreamSynchronize and CPU scatter.
     const bool fp4_fused_l = fp4_l && stream_all && !fused_l && !ppc &&
