@@ -191,11 +191,17 @@ int Engine::init_verify() {
         const auto& dc = dflash2.config();
         basalt::log::info("basalt serve", "dflash2: the tapped layers give the drafter %s%s", dc.tap_name(),
                           dc.target_feature_given ? "" : " (Basalt's rule, from the drafter's causal flag)");
-        if (ver.max_t() > dc.block)
+        // The window holds rows for every running slot at once (window_rows sizes it with o.batch, and
+        // batch_window_rows multiplies a slot's share by the slots), so it outlasts the drafter's block only
+        // when a slot's share does. Judging the batched total against a per-slot block had --max-running 4
+        // warn that rows nothing verifies were being spent, when each slot verifies exactly its block.
+        const int rows_per_slot = ver.max_t() / (o.batch > 1 ? o.batch : 1);
+        if (rows_per_slot > dc.block)
             basalt::log::warn("basalt serve",
-                              "dflash2: windows of %d rows, but the drafter is trained for block %d and proposes %d "
-                              "tokens; the rows past its block verify nothing and cost the same as rows that would",
-                              ver.max_t(), dc.block, dc.block - 1);
+                              "dflash2: a slot gets %d rows of the window, but the drafter is trained for block %d and "
+                              "proposes %d tokens; the rows past its block verify nothing and cost the same as rows "
+                              "that would",
+                              rows_per_slot, dc.block, dc.block - 1);
         if (!multi_gpu) {
             for (int st = 0; st < n_stages; ++st)
                 stage_ver(st).set_dflash2_taps(dflash2.taps(0), dflash2.tap_ld(), dflash2.config().targets, tap_hc_mean);
