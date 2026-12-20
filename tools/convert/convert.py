@@ -17,6 +17,7 @@
     python3 tools/convert/convert.py --checkpoint QWEN35_DIR --out MODEL.basalt [--drafter DFLASH2_DIR] [--head nvfp4] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint INKLING2_DIR --out MODEL.basalt [--dflash2 DFLASH2_DIR] [--trunk bf16] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --checkpoint ERNIE55_DIR --out MODEL.basalt [--name NAME] [--workers N] [--force]
+    python3 tools/convert/convert.py --checkpoint MISTRAL5_DIR --out MODEL.basalt [--no-vision] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --sections-from BASE.basalt --exl3 DIR --out MODEL.basalt [--dense-q8-0] [--ngram-from-base] \\
         [--name NAME] [--workers N] [--force]
 
@@ -33,7 +34,7 @@ Inputs
   --nvfp4            hy4flash: the release pack from the BF16 GGUF (tools/convert/hy4flash_bf16.py): routed experts rounded
                      to NVFP4, projections to Q8_0 (--dense-q6k: Q6_K where rows are whole blocks), the Engram table to
                      E4M3; needs --hf-dir (its tokenizer files must equal the GGUF's); --dfly FILE adds the drafter
-  --verify PACK      read PACK back against its source --gguf: every section's SHA-256, and every source tensor's
+  --verify PACK      read PACK back against its source --gguf (a mistral5 pack: its release, --checkpoint DIR): every section's SHA-256, and every source tensor's
                      bytes (type, shape and SHA-256) at the place the pack's index and layout name; writes nothing.
                      A pack made with --nvfp4 is checked by repeating its roundings
   --dspark FILE|DIR  deepseek41 only: the drafter GGUF or the matching release directory with its mtp.* shards
@@ -53,7 +54,7 @@ From an NVFP4 checkpoint (--sections-from with --checkpoint)
                      experts) likewise to Q6_K or Q8_0, and BF16 where the checkpoint has BF16. Each form goes to Q6_K
                      where rows are whole 256-value blocks, Q8_0 elsewhere and for the output head and token embedding;
                      the other tensors keep BF16 or become F32/F16 as the engine reads them; the n-gram table (FP8
-                     code x scale, or BF16) as Q8_0, or as IQ4_NL with --ple-q. The GGUF metadata and the tokenizer come from the
+                     code x scale, or BF16) as Q8_0, or as IQ4_NL or BF16 with --ple-q. The GGUF metadata and the tokenizer come from the
                      checkpoint's files.
                      Model Optimizer's FP4-Local layout is read too: the shards in tensors/, expert scales as CSF stream
                      pairs (decoded bit for bit), MXFP8 projections, F32 norm weights, and an NVFP4 n-gram table (E2M1
@@ -74,7 +75,9 @@ From DeepSeek's DeepSeek-V4.1 release (tools/convert/checkpoint_deepseek41.py)
 From a Qwen4-MoE checkpoint (no --sections-from; the Qwen4-Exp architecture at the widths of its config.json)
   --checkpoint DIR   the same NVFP4 safetensors layout as above (transformers' tensor names, per-expert NVFP4 matrices, BF16
                      dense tensors, the n-gram table as NVFP4, FP8, BF16 or F32 shards). The pack has no drafter or vision
-                     sections; the architecture is qwen4exp, its widths come from the metadata.
+                     sections; the architecture is qwen4exp, its widths come from the metadata. The n-gram table is Q8_0
+                     by default, IQ4_NL or BF16 (kept as stored, never requantized) with --ple-q; an NVFP4-source table
+                     stays Q8_0 regardless of --ple-q.
 
 From a dense qwen35 NVFP4 checkpoint (no --sections-from; tools/convert/checkpoint_qwen35.py)
   --checkpoint DIR   an NVFP4 checkpoint of a Qwen3.5-family dense model, NVIDIA Model Optimizer's
@@ -360,7 +363,8 @@ def convert(a) -> None:
         if fn is None:
             print("note: pack_vision.py (vision_sections) not found; only vision/mmproj is written")
         else:
-            vision_extra = list(fn(str(mmproj), [str(p) for p in model.paths]))
+            vision_extra = list(fn(str(mmproj), [str(p) for p in model.paths],
+                                   fix_types=getattr(arch, "vision_projector_types", False)))
 
     if out.parent and not out.parent.exists():
         die(f"{out.parent} does not exist")
@@ -497,9 +501,10 @@ def convert(a) -> None:
                 job.hc8()
             written = {e[0] for e in w.entries}
             if vision and base is None:
-                job.file("vision/mmproj", mmproj)
+                if not any(e[0] == "vision/mmproj" for e in vision_extra):
+                    job.file("vision/mmproj", mmproj)
                 for name, data, src, off, size in vision_extra:
-                    if name in written or name == "vision/mmproj":
+                    if name in written:
                         print(f"note: vision section {name} already written, skipped")
                         continue
                     if data is not None:
@@ -682,10 +687,12 @@ def main():
                          "tensors' bytes and every other section is copied byte for byte")
     ap.add_argument("--dense-i8-scale", choices=("fp32", "fp16"), default="fp32",
                     help="with --dense-i8: the scales' type (default fp32); the codes are rounded against the stored scale")
-    ap.add_argument("--ple-q", choices=("iq4_nl", "q8_0"),
+    ap.add_argument("--ple-q", choices=("iq4_nl", "q8_0", "bf16"),
                     help="the PLE n-gram table's rows: iq4_nl (90 B/row, what the engine calls the model's own format "
-                         "and 24 GiB smaller) or q8_0 (170 B/row, the default; the FP8 source is re-rounded either way); "
-                         "with --splice PACK, --checkpoint DIR and --out: PACK with its table rounded again from DIR")
+                         "and 24 GiB smaller), q8_0 (170 B/row, the default; the FP8 source is re-rounded either way) "
+                         "or bf16 (two bytes a value, which the engine reads natively: a BF16 source is kept as "
+                         "stored, an F32 or FP8 one is rounded once, never requantized); an NVFP4 source stays Q8_0; "
+                         "with --splice PACK, --checkpoint DIR and --out: PACK with its table taken from DIR again")
     ap.add_argument("--requant-dense-q6k", metavar="PACK.basalt",
                     help="copy PACK with its Q8_0 dense projections requantized to Q6_K")
     ap.add_argument("--checkpoint", metavar="DIR",
@@ -812,6 +819,15 @@ def main():
         ap.error("--dfly takes --into and --undo-dir, or --nvfp4")
     if a.dense_q6k and not a.nvfp4:
         ap.error("--dense-q6k needs --nvfp4")
+    if a.verify and a.checkpoint and not a.gguf:   # a pack built from Mistral's release: repeat its conversion
+        if a.out or a.sections_from or a.dspark or a.dflash2:
+            ap.error("--verify with --checkpoint takes nothing else but --workers")
+        import verify_mistral5
+        try:
+            ok = verify_mistral5.verify(a.verify, a.checkpoint, a.workers)
+        except S.ConvertError as e:
+            die(str(e))
+        sys.exit(0 if ok else 1)
     if a.verify:
         if not a.gguf or a.out or a.sections_from or a.checkpoint or a.dspark or a.dflash2:
             ap.error("--verify takes --gguf and nothing else")
@@ -898,6 +914,12 @@ def main():
             ap.error("--dflash2 goes with an inkling2 checkpoint; use --drafter for qwen35")
         if a.trunk:
             ap.error("--trunk goes with an inkling2 checkpoint")
+        if (Path(a.checkpoint) / "params.json").is_file() and (Path(a.checkpoint) / "tekken.json").is_file():
+            if a.drafter or a.head:
+                ap.error("--drafter and --head go with a qwen35 checkpoint")
+            import checkpoint_mistral5 as M5
+            M5.build(a, Job, fingerprint, die)
+            return
         if checkpoint_model_type(Path(a.checkpoint)) == "ernie5_5_moe":
             if a.drafter or a.head:
                 ap.error("--drafter and --head go with a qwen35 checkpoint")
