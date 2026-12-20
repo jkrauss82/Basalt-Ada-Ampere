@@ -9,9 +9,11 @@ computes experts (`gpu-mode peer`, [GPUs](configuration/gpus.md#an-older-peer-ca
 architecture is Blackwell-only.
 
 An `sm_89` (Ada) build of this fork serves Ada cards as the main GPU (`-DCMAKE_CUDA_ARCHITECTURES=89`). Pre-Ada Ampere
-cards (sm_86, e.g. RTX A6000) build experimentally the same way: NVFP4 weights go through MMQ (converted to blocks at
-load), BF16, Q8 and FP8 decode windows run natively, and the FP8 prefill and NVFP4 tensor-core paths (hardware that
-does not exist before Ada) are not part of an `sm_86` build — see [building](building.md#cuda-architectures).
+cards (sm_86, e.g. RTX A6000, RTX 3090) build the same way and serve the same NVFP4 packs: the weights stay the planes the
+pack stores them in and are widened on the FP16 tensor cores every card since sm_80 has, the E4M3 scales rebuilt with
+integer arithmetic, so an sm_86 card decodes bit-for-bit what an sm_89 card decodes; BF16, Q8 and FP8 decode windows run
+natively, while MXFP8 experts and the FP8 prefill gemm (Ada's FP8 tensor-core hardware) stop with a message naming what
+the build lacks — see [building](building.md#cuda-architectures).
 
 | | Linux | Windows | Linux Arm64 | Windows Arm64 |
 | --- | --- | --- | --- | --- |

@@ -118,14 +118,18 @@ model).
 ## CUDA architectures
 
 `-DCMAKE_CUDA_ARCHITECTURES` takes a single value, which selects the card the build serves as its main GPU: `89`
-(RTX 40-series, what the fork targets), `120`/`121` (Blackwell), or `86` (pre-Ada Ampere: RTX A6000, RTX 30-series) as an
-experimental build. `-DPEER_ADA=ON` / `-DPEER_AMPERE=ON` adds the peer kernels for the other card on top; `PEER_AMPERE` is
+(RTX 40-series, what the fork targets), `120`/`121` (Blackwell), or `86` (pre-Ada Ampere: RTX A6000, RTX 30-series) as the main GPU too, on
+NVFP4 packs as well as BF16 ones. `-DPEER_ADA=ON` / `-DPEER_AMPERE=ON` adds the peer kernels for the other card on top; `PEER_AMPERE` is
 rejected for an `sm_86` main build, since there would be no Ampere card left to be the peer.
 
-An `sm_86` build lacks the FP8 and NVFP4 conversion hardware — that does not exist before Ada — so the NVFP4 paths are
-compiled out: NVFP4 matrices become MMQ blocks at load, and FP8 prefill (the NVIDIA pack variant) still refuses its calls
-at runtime. BF16, Q8 and FP8 decode windows run natively (the FP8 codes dequantize to bf16 in registers), so an Ampere
-card serves packs through MMQ; see [platforms](platforms.md).
+An `sm_86` build lacks the FP8 and NVFP4 conversion hardware — that does not exist before Ada — so what cannot be converted is widened instead: NVFP4 weights stay the planes a pack stores them in and decode *and*
+prefill on the FP16 tensor cores every CUDA card since `sm_80` has, the E4M3 scales and multipliers rebuilt with integer
+arithmetic rather than through the conversion instructions (`src/prefill/fp4_dense_ada.cuh`,
+`include/basalt/kernels/narrow_bf16.cuh`), which yields bit-for-bit the values an `sm_89` build converts to. BF16, Q8 and
+FP8 decode windows run natively too (the FP8 codes dequantize to bf16 in registers). What really does need Ada's hardware
+is the MXFP8 expert path and the FP8 prefill gemm (FP8 tensor cores): an `sm_86` build compiles those calls to stubs that
+stop with a message naming the route and the architecture it needs, so such a pack cannot decode different values
+quietly; see [platforms](platforms.md).
 
 ## Tests
 
