@@ -463,7 +463,14 @@ int main() {
         CHECK(gdn_stream_saving(1e6, 600e9, 400e9, 8) < 0.0);
         // the GDN split only on a peer of this build's compute capability
         CHECK(gdn_peer_cc_supported(basalt::core::kCudaCCMajor, basalt::core::kCudaCCMinor));
-        CHECK(!gdn_peer_cc_supported(8, 9) && !gdn_peer_cc_supported(8, 6) && !gdn_peer_cc_supported(8, 0));
+        // a peer only runs this build's kernels when it IS this build's capability (cuda_cc_is_ours), so
+        // the 8.x negatives hold only in a build that is not one of them: the sm_89 build's own card
+        // passes gdn_peer_cc_supported(8, 9), and the sm_86 build's passes (8, 6), exactly as the line
+        // above asserts of them. No build targets sm_80 (target_arch.cmake refuses anything but 8.6,
+        // 8.9, 12.0, 12.1), so 80 is listed only for the predicate's own sake.
+        if constexpr (basalt::core::kCudaCC != 80 && basalt::core::kCudaCC != 86 && basalt::core::kCudaCC != 89) {
+            CHECK(!gdn_peer_cc_supported(8, 9) && !gdn_peer_cc_supported(8, 6) && !gdn_peer_cc_supported(8, 0));
+        }
         CHECK(!gdn_peer_cc_supported(0, 0));
         // compiled peer cubins follow PEER_ADA / PEER_AMPERE build options
         CHECK(basalt::core::cuda_cc_peer_compiled(basalt::core::kCudaCCMajor, basalt::core::kCudaCCMinor));
@@ -471,12 +478,17 @@ int main() {
 #ifdef BASALT_PEER_ADA
         CHECK(basalt::core::cuda_cc_peer_compiled(8, 9));
 #else
-        CHECK(!basalt::core::cuda_cc_peer_compiled(8, 9));
+        // cuda_cc_peer_compiled answers true for this build's own capability before it looks at the
+        // peer flags, so in the sm_89 build (8, 9) is compiled whether or not PEER_ADA is on
+        if constexpr (basalt::core::kCudaCC != 89) CHECK(!basalt::core::cuda_cc_peer_compiled(8, 9));
 #endif
 #ifdef BASALT_PEER_AMPERE
         CHECK(basalt::core::cuda_cc_peer_compiled(8, 6) && basalt::core::cuda_cc_peer_compiled(8, 0));
 #else
-        CHECK(!basalt::core::cuda_cc_peer_compiled(8, 6) && !basalt::core::cuda_cc_peer_compiled(8, 0));
+        // and the same for the sm_86 build and (8, 6); (8, 0) cubins only ever come from the option,
+        // since an sm_86 build carries sm_86 and nothing else
+        if constexpr (basalt::core::kCudaCC != 86) CHECK(!basalt::core::cuda_cc_peer_compiled(8, 6));
+        CHECK(!basalt::core::cuda_cc_peer_compiled(8, 0));
 #endif
         constexpr uint64_t kTier = 512 * kMiB, kPin = 640 * kMiB, kSplit = 300 * kMiB, kPrompt = 200 * kMiB;
         using basalt::models::qwen4exp::engine_local::peer_keep_bytes;

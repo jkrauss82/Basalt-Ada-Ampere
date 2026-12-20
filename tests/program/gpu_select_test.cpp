@@ -229,9 +229,14 @@ int main() {
             CHECK_STR(check_gpu_modes(two, "Hy4-flash", hy4, ada), "gpu-mode peer: GPU 1 (RTX 4060 Ti) is sm_89; Hy4-flash runs peer on " + kOurs + " cards");
         }
         CHECK_STR(check_gpu_modes(two, "Qwen3.8-Flash-Next", GpuModes{4, 8, 0, true}, ada), "");
-        // an sm_86 peer (a -DPEER_AMPERE=ON build) is refused by the same models
+        // an sm_86 peer (a -DPEER_AMPERE=ON build) is refused by the same models; in an sm_86 build the
+        // 3090 is an own card and the guard does not fire, as it does not for the sm_89 card above
         const std::vector<GpuCard> ampere = {card(0, "RTX 5090", kOursMajor, kOursMinor, 1792, 32), card(1, "RTX 3090", 8, 6, 936, 24)};
-        CHECK_STR(check_gpu_modes(two, "Hy4-flash", hy4, ampere), "gpu-mode peer: GPU 1 (RTX 3090) is sm_86; Hy4-flash runs peer on " + kOurs + " cards");
+        if constexpr (basalt::core::kCudaCC == 86) {
+            CHECK_STR(check_gpu_modes(two, "Hy4-flash", hy4, ampere), "");
+        } else {
+            CHECK_STR(check_gpu_modes(two, "Hy4-flash", hy4, ampere), "gpu-mode peer: GPU 1 (RTX 3090) is sm_86; Hy4-flash runs peer on " + kOurs + " cards");
+        }
         CHECK_STR(check_gpu_modes(two, "Qwen3.8-Flash-Next", GpuModes{4, 8, 0, true}, ampere), "");
     }
     // The same cards with the slower one first.
@@ -365,7 +370,10 @@ int main() {
         CHECK_STR(basalt::core::cuda_cc_package_hint(8, 9, 120), "");
         CHECK_STR(basalt::core::cuda_cc_package_hint(8, 9, 121), "");
         CHECK_STR(basalt::core::cuda_cc_package_hint(10, 0, 120), "");
-        if constexpr (basalt::core::kCudaCC != 89) {
+        // only a Blackwell build has an "other Blackwell" to name packages about: beside an sm_86/89 build
+        // 12,1-kOursMinor is not a card at all (it spells sm_12-5), and the refusal is the plain
+        // "the main card must be sm_86" instead of a package hint
+        if constexpr (basalt::core::kCudaCC == 120 || basalt::core::kCudaCC == 121) {
             const std::vector<GpuCard> v = {card(0, "RTX Spark N1X", 12, 1 - kOursMinor, 273, 128), card(1, "RTX 5090", 12, kOursMinor, 1792, 32)};
             const std::string other = kOursMinor == 0 ? integrated : discrete;
             CHECK_STR(pick("", v).error, "gpu 0: GPU 0 (RTX Spark N1X) is " + other);
@@ -392,11 +400,22 @@ int main() {
         if (v.size() == 2) {
             CHECK_STR(v[0].token, "1");
             CHECK_STR(v[1].token, "0");
-            apply_gpus(v, pick("1", v).cards);
-            const char* now = std::getenv("CUDA_VISIBLE_DEVICES");
-            CHECK_STR(now ? now : "", "0");
-            const char* order = std::getenv("CUDA_DEVICE_ORDER");
-            CHECK_STR(order ? order : "", "PCI_BUS_ID");
+            // pick() selects by POSITION in the narrowed list (the original "1" was index 1); apply_gpus
+            // then writes that card's token. The old assertion hard-coded index 1, which only holds when
+            // the physical card at that position matches the build: this box carries an Ada and an
+            // Ampere, so one of the two builds must fail, and the test carries the cpu label. Take the
+            // position of the card this build runs on; a box without one skips the mapping.
+            int ours = -1;
+            for (int i = 0; i < 2; ++i)
+                if (basalt::core::cuda_cc_is_ours(v[(size_t) i].cc_major, v[(size_t) i].cc_minor)) ours = i;
+            if (ours >= 0) {
+                apply_gpus(v, pick(std::to_string(ours), v).cards);
+                const std::string want = v[(size_t) ours].token;
+                const char* now = std::getenv("CUDA_VISIBLE_DEVICES");
+                CHECK_STR(now ? now : "", want);
+                const char* order = std::getenv("CUDA_DEVICE_ORDER");   // apply_gpus sets it
+                CHECK_STR(order ? order : "", "PCI_BUS_ID");
+            }
         }
         basalt::platform::set_env("CUDA_VISIBLE_DEVICES", "-1");
         CHECK(visible_gpus(known).empty() && known);
