@@ -565,6 +565,14 @@ bool Dflash2Drafter::draft_batch(const int* sess, const int32_t* anchor, const i
     }
     if (vocab_map_.on() && !vocab_map_.send(anchor, count, s, "dflash2", err)) return false;   // every pass's anchors in one upload
     blk_ = batch_block(count);
+    if (blk_ < c_.block && !blk_narrowed_) {
+        blk_narrowed_ = true;
+        basalt::log::warn("basalt dflash2",
+                          "concurrency %d: the verify window holds %d rows, which fits a block of %d, so a slot gets %d "
+                          "drafts instead of the block it is trained for (%d); the drafter drafts %d, not %d, until "
+                          "concurrency drops",
+                          count, (int) basalt::kernels::kVerifyMaxT, blk_, blk_ - 1, c_.block, blk_ - 1, c_.block - 1);
+    }
     const int pass = pass_slots(blk_);
     for (int i0 = 0; i0 < count; i0 += pass)
         if (!draft_pass(sess + i0, anchor + i0, pos + i0, std::min(pass, count - i0), i0, s, err,

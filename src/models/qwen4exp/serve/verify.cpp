@@ -186,8 +186,16 @@ int Engine::init_verify() {
     if (window_arena_planned != 0 && ver.arena_held() != window_arena_planned)
         basalt::log::warn("basalt serve", "verify window arena %.1f MiB, the expert cache was sized for %.1f MiB",
                           (double) ver.arena_held() / 1048576.0, (double) window_arena_planned / 1048576.0);
-    const bool tap_hc_mean = df_on && !dflash2.config().causal;
+    const bool tap_hc_mean = df_on && dflash2.config().tap_hc_mean();
     if (df_on) {   // the windows and the prompt chunks write the block drafter's taps
+        const auto& dc = dflash2.config();
+        basalt::log::info("basalt serve", "dflash2: the tapped layers give the drafter %s%s", dc.tap_name(),
+                          dc.target_feature_given ? "" : " (Basalt's rule, from the drafter's causal flag)");
+        if (ver.max_t() > dc.block)
+            basalt::log::warn("basalt serve",
+                              "dflash2: windows of %d rows, but the drafter is trained for block %d and proposes %d "
+                              "tokens; the rows past its block verify nothing and cost the same as rows that would",
+                              ver.max_t(), dc.block, dc.block - 1);
         if (!multi_gpu) {
             for (int st = 0; st < n_stages; ++st)
                 stage_ver(st).set_dflash2_taps(dflash2.taps(0), dflash2.tap_ld(), dflash2.config().targets, tap_hc_mean);

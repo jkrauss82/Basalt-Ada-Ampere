@@ -1,8 +1,10 @@
 // include/basalt/models/qwen4exp/decode/dflash2.hpp - the DFlash 2 block drafter on the GPU (the pack's `dflash2` section,
 // meta.dflash2; tools/convert/dflash2_attach.py).
 //
-// Its context is the target: for a few target layers (the taps), the next layer's block input (the hyper-connection
-// read's mixed rows, before attention), per position, projected (fc over the taps side by side), normed (hidden_norm)
+// Its context is the target: for a few target layers (the taps), per position the hand its `tap` names -- a causal
+// drafter's the next layer's block input (the hyper-connection read's mixed rows, before attention), a non-causal one's
+// the mean over the block's hyper-connection streams (both `Dflash2Config::tap`; `causal` on its own only decides the
+// block's attention mask) -- projected (fc over the taps side by side), normed (hidden_norm)
 // and, per drafter layer, keyed (k_proj, k_norm, RoPE) and valued (v_proj) into that layer's ring of `window`
 // positions.  A draft is one block of `block` rows at the positions pos .. pos + block - 1: the target's embedding of
 // the anchor (the token at pos), then of the mask token.  Each sliding-window layer wraps its attention and its SwiGLU
@@ -63,11 +65,24 @@ struct Dflash2Config {
     int layers = 0, block = 0, mask_id = 0, window = 0, n_head = 0, n_kv = 0, head_dim = 0, ff = 0, conv_group = 0;
     int rank = 0, top_k = 0;
     bool causal = false;
+    /// Which hand of the tapped layers the drafter is fed.  Ninfer's DFlash 2 configs call this `target_feature` and say
+    /// `stream_mean` for the non-causal drafter (the mean over the block's hyper-connection streams) or `attention_read`
+    /// for a causal one (the next layer's block input, its mixed read, before attention).  Basalt has always derived the
+    /// hand from `causal`, so a pack that does not name one keeps the taps it had before; a pack that names the other
+    /// hand switches them, and a name that is neither of the two refuses the pack rather than guess.
+    enum class Tap : uint8_t { stream_mean, attention_read };
+    Tap tap = Tap::stream_mean;
+    bool target_feature_given = false;   ///< whether meta.dflash2 named the tap, or `causal` decided it
     float theta = 0.0f, eps = 1e-6f;
     std::vector<int> targets;   ///< zero-based ids of the target layers it taps (each through the next layer's block input), in the fc's order
     /// meta.dflash2 of a pack, checked against the target's widths; false with `err` when it cannot run.
     static bool from_meta(const Json& meta, const ModelGeometry& g, uint64_t section_bytes, Dflash2Config& out,
                           std::string& err);
+    /// The tap's name, as a pack would write it.
+    const char* tap_name() const { return tap == Tap::stream_mean ? "stream_mean" : "attention_read"; }
+    /// Whether the tapped layers give the drafter the mean over their hyper-connection streams (true) or a layer's
+    /// mixed read (false).  The verify and prefill recorders take this; `causal` stays about geometry alone.
+    bool tap_hc_mean() const { return tap == Tap::stream_mean; }
 };
 
 class Dflash2Drafter {
@@ -292,6 +307,7 @@ private:
     int64_t att_cells_ = 0;
     int rows_max_ = 0;          // the rows the draft scratch holds (block x batch slots)
     int blk_ = 0;               // the block of the batch draft in flight (batch_block), its drafts blk_ - 1 a slot
+    bool blk_narrowed_ = false;  // said once that concurrency narrowed blk_ below the pack's block
     uint64_t launch_gen_ = 0;
     int batch_count_ = 0;
     bool batch_synced_ = true, batch_failed_ = false, scratch_in_flight_ = false;

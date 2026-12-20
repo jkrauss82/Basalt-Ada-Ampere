@@ -97,6 +97,20 @@ bool Dflash2Config::from_meta(const Json& meta, const ModelGeometry& g, uint64_t
     c.theta = (float) th->num();
     c.eps = (float) eps->num();
     c.causal = causal->b;
+    // Which hand of the tapped layers feeds the drafter.  A pack that says (Ninfer's DFlash 2 configs state
+    // `target_feature`) decides it; a pack that does not keeps Basalt's own rule, the drafter's `causal` flag, so the
+    // taps are what an existing pack got before this setting existed.  `causal` still decides the block's attention
+    // mask on its own: the two are only the same rule by history, not by necessity.
+    const Json* tf = d->get("target_feature");
+    if (tf != nullptr) {
+        c.target_feature_given = true;
+        if (!tf->is_string()) { err = "dflash2: target_feature is not a string"; return false; }
+        if (tf->s == "stream_mean") c.tap = Dflash2Config::Tap::stream_mean;
+        else if (tf->s == "attention_read") c.tap = Dflash2Config::Tap::attention_read;
+        else { err = "dflash2: target_feature is '" + tf->s + "', not stream_mean or attention_read"; return false; }
+    } else {
+        c.tap = c.causal ? Dflash2Config::Tap::attention_read : Dflash2Config::Tap::stream_mean;
+    }
     c.targets.clear();
     if (t->count != t->items.size()) { err = "dflash2: more target layers than the engine reads"; return false; }
     for (const Json& x : t->items) {
