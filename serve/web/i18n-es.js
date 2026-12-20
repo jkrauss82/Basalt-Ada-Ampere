@@ -211,7 +211,7 @@ window.BASALT_LOCALES.es = {
   "static.main.openLogsTitle": "Abrir los logs (L)",
   "static.main.pricingAndTotals": "Precios y totales",
   "static.main.supportBasalt": "Apoyar a Basalt",
-  "static.monitor.basaltRequests": "Peticiones de Basalt-Ada",
+  "static.monitor.basaltRequests": "Peticiones de Basalt Xenolith",
   "static.monitor.requests": "Peticiones",
   "static.monitor.clearAll": "Borrar todo",
   "topbar.chat": "Chat",
