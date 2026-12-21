@@ -2,6 +2,8 @@
 #include "models/museglimmer/vision/encoder.hpp"
 
 #include "basalt/platform/file.hpp"
+#include "basalt/artifact/dequant.hpp"
+#include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/vision/preprocess.hpp"
@@ -47,6 +49,28 @@ float bf16f(uint16_t b) {
     float f;
     std::memcpy(&f, &u, 4);
     return f;
+}
+
+/// Whether this build has to run the tower's MXFP8 matrices as bf16 rows: the block-scaled MMA route needs an FP8
+/// tensor core (sm_89 and newer), and below that moe_mxfp8.cu's entry points are stubs that exit(1) on arrival.
+/// The pack is untouched either way - only the staged copy changes shape, and a GGUF-widened tower already takes
+/// this same BF16 route - so this is a different staging of the same weights, not a different model.
+bool widen_mx8(const Geometry& g) { return !g.bf16 && !mx::built(); }
+
+/// One MXFP8 matrix as bf16 rows: `rows` x `K`, 128 values to a block of 4 UE8M0 scales and 128 E4M3 codes.  An
+/// E4M3 code times a power-of-two scale has four significant bits, so the bf16 rounding of the product is exact.
+/// dequantize_mxfp8 is the same walk the device's dq_mxfp8 does over the same blocks.
+void mx8_rows(const uint8_t* src, int64_t rows, int64_t K, uint16_t* dst) {
+    const int64_t nb = K / 128;
+    float f[128];
+    for (int64_t r = 0; r < rows; ++r) {
+        const uint8_t* row = src + (size_t) r * (size_t) nb * 132;
+        uint16_t* d = dst + (size_t) r * (size_t) K;
+        for (int64_t b = 0; b < nb; ++b) {
+            dequantize_mxfp8(row + (size_t) b * 132, f);
+            for (int j = 0; j < 128; ++j) d[(size_t) b * 128 + j] = basalt::kernels::bf16_from_f32(f[j]);
+        }
+    }
 }
 
 }  // namespace
@@ -109,7 +133,7 @@ struct ImageEncoder::Impl {
         r.globals = take(g_bytes);
         r.layer[0] = take(ls.bytes);
         r.layer[1] = take(ls.bytes);
-        r.fc1w = g.bf16 ? nullptr : (uint16_t*) take((uint64_t) F * W * 2);
+        r.fc1w = g.bf16 ? nullptr : (uint16_t*) take((uint64_t) F * W * 2);   // the up planes, widened once per layer
         r.x = (float*) take((uint64_t) n * W * 4);
         r.big1_bytes = std::max({(uint64_t) 3 * n * W * 2, (uint64_t) n * kPatchRow * 4, (uint64_t) m * E * 4,
                                  (uint64_t) m * 4 * W * 2});
@@ -118,7 +142,8 @@ struct ImageEncoder::Impl {
         r.big2 = take(r.big2_bytes);
         const int wide = std::max(3 * W, F);
         r.cbuf = (float*) take((uint64_t) kChunk * wide * 4);
-        r.act = g.bf16 ? nullptr : take(mx::act_bytes(kChunk, std::max(W, F)));
+        // the MXFP8 activation planes: only a build that runs MXFP8 products needs them
+        r.act = (g.bf16 || widen_mx8(g)) ? nullptr : take(mx::act_bytes(kChunk, std::max(W, F)));
         r.hb = (uint16_t*) take((uint64_t) kChunk * std::max(W, F) * 2);
         r.rgb = take((uint64_t) 2 * n * 14 * 14 * 3);
         r.order = (int32_t*) take((uint64_t) n * 4);
@@ -238,13 +263,17 @@ static std::vector<Want> lay_out(ImageEncoder::Impl& m) {
     ls.ln1b = slice((uint64_t) W * 4);
     ls.ln2w = slice((uint64_t) W * 4);
     ls.ln2b = slice((uint64_t) W * 4);
-    ls.qkv = slice(g.bf16 ? (uint64_t) 3 * W * W * 2 : mx8_bytes(3 * W, W));
+    // The three MXFP8 matrices stage as bf16 rows on a pre-Ada build, and as the pack's own blocks where the FP8
+    // tensor cores are there.  up is NVFP4 planes either way (launch_nvfp4_bf16 widens those on the device, on any
+    // architecture), so it is the one slice whose staging depends on the pack alone.
+    const bool wide = widen_mx8(g);
+    ls.qkv = slice(g.bf16 || wide ? (uint64_t) 3 * W * W * 2 : mx8_bytes(3 * W, W));
     ls.qkv_b = slice((uint64_t) 3 * W * 4);
-    ls.out = slice(g.bf16 ? (uint64_t) W * W * 2 : mx8_bytes(W, W));
+    ls.out = slice(g.bf16 || wide ? (uint64_t) W * W * 2 : mx8_bytes(W, W));
     ls.out_b = slice((uint64_t) W * 4);
     ls.up = slice(g.bf16 ? (uint64_t) F * W * 2 : planes_bytes(F, W));
     ls.up_b = slice((uint64_t) F * 4);
-    ls.down = slice(g.bf16 ? (uint64_t) W * F * 2 : mx8_bytes(W, F));
+    ls.down = slice(g.bf16 || wide ? (uint64_t) W * F * 2 : mx8_bytes(W, F));
     ls.down_b = slice((uint64_t) W * 4);
     ls.bytes = o;
     return globals;
@@ -267,6 +296,7 @@ bool ImageEncoder::stage(const Geometry& g, int fd, const TensorFind& find, std:
     if (!cuda_ok(cudaHostAlloc((void**) &m->host, m->host_bytes, cudaHostAllocPortable), "pinning the encoder's weights", err))
         return false;
     std::vector<uint16_t> tmp;
+    std::vector<uint8_t> blocks;   // one MXFP8 matrix at a time, widened into its slice
     auto read = [&](const std::string& name, int type, uint64_t bytes, uint8_t* dst, bool widen) {
         int t = 0;
         uint64_t off = 0, n = 0;
@@ -289,6 +319,28 @@ bool ImageEncoder::stage(const Geometry& g, int fd, const TensorFind& find, std:
         }
         return true;
     };
+    // One of the tower's MXFP8 matrices into its staged slice.  A GGUF-widened pack stages it as BF16 as stored; an
+    // MXFP8 pack stages its own blocks verbatim where the block-scaled MMA is available; and where it is not, those
+    // same blocks widened to bf16 rows - the same E4M3 codes and UE8M0 scales, walked as the device walks them, so
+    // the numbers are the ones the FP8 route would have made.  The slice is sized to match (lay_out).
+    auto read_mx8 = [&](const std::string& name, int64_t rows, int64_t K, uint8_t* dst) {
+        if (g.bf16) return read(name, kTypeBF16, (uint64_t) rows * K * 2, dst, false);
+        if (!widen_mx8(g)) return read(name, kTypeMxfp8, mx8_bytes(rows, K), dst, false);
+        const uint64_t bytes = mx8_bytes(rows, K);
+        int t = 0;
+        uint64_t off = 0, n = 0;
+        if (!find(name, t, off, n) || t != kTypeMxfp8 || n != bytes) {
+            err = name + ": missing or not of the tower's shape";
+            return false;
+        }
+        blocks.resize(bytes);
+        if (!platform::pread_all(fd, blocks.data(), bytes, off)) {
+            err = "reading " + name + " failed";
+            return false;
+        }
+        mx8_rows(blocks.data(), rows, K, (uint16_t*) dst);
+        return true;
+    };
     for (const Want& w : globals)
         if (!read(w.name, w.type, w.bytes, m->host + (*m).*w.at, w.widen)) return false;
     m->up_scale.resize((size_t) g.layers);
@@ -300,14 +352,14 @@ bool ImageEncoder::stage(const Geometry& g, int fd, const TensorFind& find, std:
             !read(p + "ln1.bias", kTypeBF16, (uint64_t) W * 2, b + ls.ln1b, true) ||
             !read(p + "ln2.weight", kTypeBF16, (uint64_t) W * 2, b + ls.ln2w, true) ||
             !read(p + "ln2.bias", kTypeBF16, (uint64_t) W * 2, b + ls.ln2b, true) ||
-            !read(p + "attn_qkv.weight", g.bf16 ? kTypeBF16 : kTypeMxfp8, g.bf16 ? (uint64_t) 3 * W * W * 2 : mx8_bytes(3 * W, W), b + ls.qkv, false) ||
+            !read_mx8(p + "attn_qkv.weight", 3 * W, W, b + ls.qkv) ||
             !read(p + "attn_qkv.bias", kTypeBF16, (uint64_t) 3 * W * 2, b + ls.qkv_b, true) ||
-            !read(p + "attn_out.weight", g.bf16 ? kTypeBF16 : kTypeMxfp8, g.bf16 ? (uint64_t) W * W * 2 : mx8_bytes(W, W), b + ls.out, false) ||
+            !read_mx8(p + "attn_out.weight", W, W, b + ls.out) ||
             !read(p + "attn_out.bias", kTypeBF16, (uint64_t) W * 2, b + ls.out_b, true) ||
             !read(p + "ffn_up.weight", g.bf16 ? kTypeBF16 : kTypeNvfp4, g.bf16 ? (uint64_t) F * W * 2 : planes_bytes(F, W), b + ls.up, false) ||
             (!g.bf16 && !read(p + "ffn_up.scale", kTypeF32, 4, (uint8_t*) &s2, false)) ||
             !read(p + "ffn_up.bias", kTypeBF16, (uint64_t) F * 2, b + ls.up_b, true) ||
-            !read(p + "ffn_down.weight", g.bf16 ? kTypeBF16 : kTypeMxfp8, g.bf16 ? (uint64_t) W * F * 2 : mx8_bytes(W, F), b + ls.down, false) ||
+            !read_mx8(p + "ffn_down.weight", W, F, b + ls.down) ||
             !read(p + "ffn_down.bias", kTypeBF16, (uint64_t) W * 2, b + ls.down_b, true))
             return false;
         if (!std::isfinite(s2) || s2 <= 0.f) {
@@ -470,6 +522,9 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
     };
 
     const uint8_t* host_layers = m.host + m.g_bytes;
+    // Whether the tower's MXFP8 matrices are staged as bf16 rows rather than as the pack's own blocks: the same BF16
+    // products either way, chosen once here from the pack and the build.
+    const bool wide = widen_mx8(g);
     auto fetch = [&](int l) {   // layer l into buffer l % 2 on the copy stream, once the layer before it there is done
         const int bi = l & 1;
         if (l >= 2) cudaStreamWaitEvent(m.cs, m.freed[bi], 0);
@@ -513,7 +568,7 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
         // attention: q, k, v a chunk of rows at a time, then the window's or frame's attention, then proj
         for (int r0 = 0; r0 < n; r0 += kChunk) {
             const int rc = std::min(kChunk, n - r0);
-            if (g.bf16) {
+            if (g.bf16 || wide) {
                 launch_ln_bf16(r.x + (size_t) r0 * W, F32(m.ls.ln1w), F32(m.ls.ln1b), rc, W, g.eps, r.hb, s);
                 if (!linear(r.hb, L + m.ls.qkv, r.cbuf, rc, W, 3 * W, CUDA_R_16BF, CUDA_R_16BF, 1.f)) break;
             } else {
@@ -526,7 +581,7 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
         else launch_attention(q, k, v, r.blocks, n_win, n, H, att, s);
         for (int r0 = 0; r0 < n; r0 += kChunk) {
             const int rc = std::min(kChunk, n - r0);
-            if (g.bf16) {
+            if (g.bf16 || wide) {
                 basalt::kernels::to_bf16(att + (size_t) r0 * W, r.hb, (int64_t) rc * W, s);
                 if (!linear(r.hb, L + m.ls.out, r.cbuf, rc, W, W, CUDA_R_16BF, CUDA_R_16BF, 1.f)) break;
             } else {
@@ -541,7 +596,7 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
             const int rc = std::min(kChunk, n - r0);
             launch_ln_bf16(r.x + (size_t) r0 * W, F32(m.ls.ln2w), F32(m.ls.ln2b), rc, W, g.eps, r.hb, s);
             if (!linear(r.hb, g.bf16 ? (const void*) (L + m.ls.up) : r.fc1w, r.cbuf, rc, W, F, CUDA_R_16BF, CUDA_R_16BF, m.up_scale[(size_t) l])) break;
-            if (g.bf16) {
+            if (g.bf16 || wide) {
                 launch_gelu_bf16(r.cbuf, r.hb, (int64_t) rc * F, s, F32(m.ls.up_b), F);
                 if (!linear(r.hb, L + m.ls.down, r.cbuf, rc, F, W, CUDA_R_16BF, CUDA_R_16BF, 1.f)) break;
             } else {

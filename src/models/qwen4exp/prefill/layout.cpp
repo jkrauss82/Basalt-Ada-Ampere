@@ -1,6 +1,7 @@
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
+#include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -185,10 +186,15 @@ const MmqPlan& mmq_plan() {
         for (int64_t l = 0; l < layers; ++l) {
             const int gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42, dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
             const int ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;
-            // a tile on every GPU for these shapes (gate+up: 1280 rows, or 640 each when their types differ; down: N
-            // rows), else the FP16 path
-            if (lay.native && gt == 46 && ut == 46 && dt == 46 && lay.fmt[(size_t) l].n_embd == plan_n &&
-                lay.fmt[(size_t) l].n_ff == plan_ff) {
+            // A tile on every GPU for these shapes (gate+up: 1280 rows, or 640 each when their types differ; down: N
+            // rows), else the FP16 path.
+            //
+            // MXFP8 only where the block-scaled MMA exists: the route calls into moe_mxfp8.cu, whose entry points are
+            // stubs below sm_89 and exit(1) on arrival.  Asking built() here - and in mmq::supported(), which would
+            // otherwise hand the same type to the MMQ MXFP8 branch - is what leaves the layer to fall through to the
+            // FP16 path, which widens the E4M3 codes exactly (dq_dispatch's case 46, pure bit math on any card).
+            if (lay.native && gt == 46 && ut == 46 && dt == 46 && mxfp8::built() &&
+                lay.fmt[(size_t) l].n_embd == plan_n && lay.fmt[(size_t) l].n_ff == plan_ff) {
                 if (p.mx8.empty()) p.mx8.assign(p.layer.size(), 0);
                 p.mx8[(size_t) l] = 1;
                 p.mx8_any = true;

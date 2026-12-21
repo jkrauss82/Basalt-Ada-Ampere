@@ -779,33 +779,46 @@ void run(const Product& p, void* stream) {
     else                         gemm_kernel<false, false, false><<<grid, kThreads, kSmemBytes, s>>>(a);
     ck("run");
 }
+
+bool built() { return true; }
 #else
 }  // namespace
 
 size_t act_bytes(int64_t rows, int64_t cols) { return scale_off(rows, cols) + (size_t) rows * (size_t) (cols >> 5); }
+
+// The route needs the FP8 tensor cores, so a build without them has no way to run these.  built() is the query the
+// selectors consult first, and anything that reaches here with a pack this build cannot run has already had its
+// chance to fall back.
+bool built() { return false; }
 void plan_blocks(const int32_t*, int, int32_t*, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 needs the FP8 tensor cores (sm_89 or newer); this build targets an "
+                                 "earlier GPU and MXFP8 selectors must fall back before reaching this - call built()");
     std::exit(1);
 }
 void quantize_tokens(const float*, int64_t, int64_t, int64_t, void*, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 needs the FP8 tensor cores (sm_89 or newer); this build targets an "
+                                 "earlier GPU and MXFP8 selectors must fall back before reaching this - call built()");
     std::exit(1);
 }
 void quantize_f16(const uint16_t*, int64_t, int64_t, int64_t, void*, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 needs the FP8 tensor cores (sm_89 or newer); this build targets an "
+                                 "earlier GPU and MXFP8 selectors must fall back before reaching this - call built()");
     std::exit(1);
 }
 void quantize_range(const float*, int64_t, int64_t, void*, int64_t, const int32_t*, const int32_t*, int64_t, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 needs the FP8 tensor cores (sm_89 or newer); this build targets an "
+                                 "earlier GPU and MXFP8 selectors must fall back before reaching this - call built()");
     std::exit(1);
 }
 void write_table(const BlobTable&, unsigned long long*, void*) {
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 needs the FP8 tensor cores (sm_89 or newer); this build targets an "
+                                 "earlier GPU and MXFP8 selectors must fall back before reaching this - call built()");
     std::exit(1);
 }
 void run(const Product& p, void* stream) {
     (void) p; (void) stream;
-    basalt::log::error("basalt", "prefill mxfp8 requires sm_120+ block-scaled MMA");
+    basalt::log::error("basalt", "prefill mxfp8 needs the FP8 tensor cores (sm_89 or newer); this build targets an "
+                                 "earlier GPU and MXFP8 selectors must fall back before reaching this - call built()");
     std::exit(1);
 }
 // The two activation quantizers the MMQ path calls whatever the expert format is (moe_mmq.cu: quantize()'s

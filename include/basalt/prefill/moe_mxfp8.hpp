@@ -13,6 +13,10 @@ namespace basalt::prefill::mxfp8 {
 
 constexpr int kBlockTokens = 128;
 
+/// Whether this build carries the block-scaled MMA kernels.  The route below needs an FP8 tensor core (sm_89 and newer);
+/// a build without one has only the widening stubs, so the selectors must ask first and fall back to a route that exists.
+bool built();
+
 /// Bytes of activation planes for `rows` rows of `cols` values (cols a multiple of 128): E4M3 codes [rows][cols],
 /// then UE8M0 block scales [rows][cols / 32] (padded to 16 bytes).
 size_t act_bytes(int64_t rows, int64_t cols);

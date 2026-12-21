@@ -200,7 +200,11 @@ void with_type(ggml_type t, F&& f) {
 bool built() { return true; }
 
 bool supported(int t) {
-    if (t == kMxfp8) return true;
+    // MXFP8 needs the FP8 tensor cores, and this file's MXFP8 branches call the mxfp8:: entry points that only exist
+    // in an sm_89+ link - plan_blocks/run in Context::run, quantize_rows in quantize(), swiglu_clamped_quantize in
+    // its own. Asking the route whether it was built is what keeps a pre-Ada pack off all four instead of walking
+    // into the stubs that std::exit(1). Everything below is pure bit math or plain Q8_1, on any card.
+    if (t == kMxfp8) return mxfp8::built();
     switch ((ggml_type) t) {
         case GGML_TYPE_Q2_0:
         case GGML_TYPE_IQ1_S: case GGML_TYPE_IQ1_M:
