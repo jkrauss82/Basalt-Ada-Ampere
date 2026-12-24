@@ -200,10 +200,14 @@ __device__ __forceinline__ void e2m1x16_bf16x2_scaled(uint2 w, unsigned scale, u
     e2m1x8_bf16x2_scaled(w.x, sc, *reinterpret_cast<unsigned(*)[4]>(h));
     e2m1x8_bf16x2_scaled(w.y, sc, *reinterpret_cast<unsigned(*)[4]>(h + 4));
 #else
+    float s;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+    s = __uint_as_float(e4m3_f32_bits(scale));   // no FP8 conversion below Ada: exact integer reconstruction
+#else
     unsigned f;
     asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(f) : "h"((unsigned short) scale));
-    float s;
     asm("{ .reg .f16 l, u; mov.b32 {l, u}, %1; cvt.f32.f16 %0, l; }" : "=f"(s) : "r"(f));
+#endif
     // magnitudes 0, .5 | 1, 1.5 | 2, 3 | 4, 6 as bf16 pairs; a doubling is one exponent step (none of a zero scale)
     const unsigned one = __float_as_uint(s) >> 16, step = s == 0.0f ? 0u : 0x00800080u;
     const unsigned t23 = one | (__float_as_uint(s * 1.5f) & 0xffff0000u);
