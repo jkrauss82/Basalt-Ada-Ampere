@@ -1058,6 +1058,11 @@ void plan_blocks(const int32_t*, int, int32_t*, void*) {
                                  "earlier GPU and MXFP8 selectors must fall back before reaching this - call built()");
     std::exit(1);
 }
+void plan_blocks_w4(const int32_t*, int, int32_t*, void*) {
+    basalt::log::error("basalt", "prefill mxfp8 needs the FP8 tensor cores (sm_89 or newer); this build targets an "
+                                 "earlier GPU and MXFP8 selectors must fall back before reaching this - call built()");
+    std::exit(1);
+}
 void quantize_tokens(const float*, int64_t, int64_t, int64_t, void*, void*) {
     basalt::log::error("basalt", "prefill mxfp8 needs the FP8 tensor cores (sm_89 or newer); this build targets an "
                                  "earlier GPU and MXFP8 selectors must fall back before reaching this - call built()");
