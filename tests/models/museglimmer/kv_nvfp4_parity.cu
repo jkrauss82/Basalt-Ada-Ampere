@@ -353,9 +353,18 @@ void prompt_staged_bitwise(mg::KvType kt, const char* label, int window, int64_t
     const bool eq = std::memcmp(os.data(), oi.data(), q.size() * sizeof(float)) == 0;
     const bool fallback_ok = (k_short == 0x7f7f7f7fu) && (v_short == 0x7f7f7f7fu);
     const bool written_ok = (k_used != 0x7f7f7f7fu) && (v_used != 0x7f7f7f7fu);
-    char what[128];
+    char what[160];
+#if BASALT_CUDA_CC >= 90
     std::snprintf(what, sizeof what, "prompt staged == inline bitwise + fallback (%s, %s)", label, kind);
     check(eq && fallback_ok && written_ok, what);
+#else
+    // Below sm_90 the prompt route has no staged path: the planes must stay untouched and staging must not change a bit
+    // of the output (attn_prompt falls to the Ada route, which reads the cache inline).
+    std::snprintf(what, sizeof what,
+                  "prompt staged ignored on the Ada route, planes untouched, output bitwise identical (%s, %s)", label,
+                  kind);
+    check(eq && fallback_ok && k_used == 0x7f7f7f7fu && v_used == 0x7f7f7f7fu, what);
+#endif
     if (window == 0) {   // the chunk in two parts
         const int64_t cut = rows * 3 / 8, row_f = H * HD;
         a.stage_bytes = stage_bytes;

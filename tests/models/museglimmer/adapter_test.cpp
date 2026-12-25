@@ -41,15 +41,29 @@ int main(int argc, char** argv) {
     const program::GpuModes m = a->gpu_modes();
     check(m.peer == 0 && m.split == 8 && m.tensor == 0 && m.split_main_first, "a split over up to 8 cards, the main card first");
     const model::KvFormats kf = a->kv_formats();
-    check(kf.size() == 4 && std::strcmp(kf[0].name, "fp16") == 0 && std::strcmp(kf[1].name, "fp8") == 0 &&
-              std::strcmp(kf[2].name, "int8") == 0 && std::strcmp(kf[3].name, "nvfp4") == 0,
-          "fp16 by default, fp8, int8 or nvfp4 on --kv");
+    check(kf.size() == 5 && kf[4].experimental && std::strcmp(kf[4].name, "zha") == 0 && std::strcmp(kf[0].name, "fp16") == 0 &&
+              std::strcmp(kf[1].name, "fp8") == 0 && std::strcmp(kf[2].name, "int8") == 0 && std::strcmp(kf[3].name, "nvfp4") == 0,
+          "fp16 by default, fp8, int8, nvfp4 or experimental zha on --kv");
+    {
+        program::CommonOptions o;
+        o.kv = "zha";
+        check(!a->finish_flags(o).has_value() && o.spec == 0 && o.suffix_draft == 0 && o.lossy.size() == 1,
+              "ZHA is explicit, reports approximate attention and bypasses automatic drafting");
+        o.spec_given = true;
+        o.spec = 16;
+        check(a->finish_flags(o).has_value(), "ZHA rejects explicit drafting");
+        o.spec = 0;
+        o.max_running = 2;
+        check(a->finish_flags(o).has_value(), "ZHA rejects concurrent slots");
+    }
     const model::TokenNames n = a->token_names();
     check(n.eos.size() == 2 && n.eos[0] == "<|eot|>" && n.eos[1] == "<|end_of_text|>", "a reply ends on <|eot|>, not <|eom|>");
     check(n.turn == "<|start|>" && n.reply_role == "assistant" && n.system_role == "system", "the Atem turn and roles");
     check(n.image_pad == "<|patch|>" && n.video_pad == "<|video|>", "the media placeholders");
     const program::grammar::ToolForm tf = a->tool_form();
-    check(tf.trigger == "<atem:function_calls>" && tf.text_end == "</atem:parameter>",
+    // The trigger opens a message and then names the calls: a <atem:function_calls> tag quoted in reasoning or in an
+    // answer is free text, not a call (the ported grammar trigger from the community fork).
+    check(tf.trigger == "< |message|><atem:function_calls>" && tf.text_end == "</atem:parameter>",
           "the Atem call form names its trigger and raw-value close");
     check(tf.call_head == " to=" && tf.call_join == "<|eom|><|start|>assistant to=" && tf.call_join_end == "<|message|>",
           "a later call is a message of its own, after <|eom|>");
