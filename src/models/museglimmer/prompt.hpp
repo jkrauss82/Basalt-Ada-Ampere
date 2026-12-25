@@ -98,6 +98,12 @@ private:
     float* gs_ = nullptr;                                       // and its token scales [C]
     void* a4d_ = nullptr;                                       // the SwiGLU as the down product's FP4 input [C][n_ff]
     float* gsd_ = nullptr;                                      // and its token scales [C]
+    // the W4A8 int8 route's shared scratch (pre-Blackwell NVFP4 packs, BASALT_INT8_PREFILL): one matrix's
+    // int8 form at a time, the gate and up sums side by side, the SwiGLU's FP32 hidden rows
+    int8_t *i8_values_ = nullptr, *i8_x8_ = nullptr;
+    float *i8_row_scale_ = nullptr, *i8_row_scale2_ = nullptr, *i8_channel_ = nullptr, *i8_tok_scale_ = nullptr, *i8_hidden_ = nullptr;
+    void* i8_scratch_ = nullptr;
+    int32_t* i8_gu_ = nullptr;
     void* mxa_ = nullptr;                                       // an 8-bit pack's, for the four above: a product's MXFP8 input [C][max(n_embd, qd)]
     uint16_t* h16_ = nullptr;                                   // the SwiGLU's fp16 rows [C][n_ff]
     void* mxh_ = nullptr;                                       // and those rows as the down product's MXFP8 input

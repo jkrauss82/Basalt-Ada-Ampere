@@ -10,6 +10,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/prefill/fp4_dense.hpp"
+#include "basalt/prefill/fp4_int8_prefill.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "models/museglimmer/model.hpp"
 #include "models/museglimmer/split_blas.hpp"
@@ -72,6 +73,15 @@ void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq,
         a4_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) std::max(E, qd)));
         a4d_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) F));
         gs_ = c.take<float>(C), gsd_ = c.take<float>(C);
+        if (prefill::fp4_int8::enabled()) {   // the W4A8 route's shared scratch: one matrix's int8 form at a time
+            const size_t max_rows = std::max(2 * qd + 2 * kd, F), max_K = std::max({E, qd, F});
+            i8_values_ = c.take<int8_t>(max_rows * max_K);
+            i8_row_scale_ = c.take<float>(max_rows), i8_row_scale2_ = c.take<float>(max_rows);
+            i8_channel_ = c.take<float>(max_K);
+            i8_scratch_ = c.take<uint8_t>(prefill::fp4_int8::scratch_bytes((int64_t) max_K));
+            i8_x8_ = c.take<int8_t>(max_K * C), i8_tok_scale_ = c.take<float>(C);
+            i8_gu_ = c.take<int32_t>(2 * F * C), i8_hidden_ = c.take<float>(C * F);
+        }
     }
     if (has_stq) {
         const int64_t max_e = (int64_t) std::max(E, qd);
@@ -152,7 +162,7 @@ bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
             return false;
         }
     }
-    if (use_draft) {
+    if (use_draft || (prefill::fp4_int8::enabled() && !m.geo().native && !m.pack().mx8)) {
         cublasHandle_t h = nullptr;
         if (cublasCreate(&h) != CUBLAS_STATUS_SUCCESS) {
             err = "cannot open cuBLAS for the prompt path";
@@ -269,9 +279,22 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
     const int64_t qd = (int64_t) g.n_head * g.hd, kd = (int64_t) g.n_kv * g.hd, QG = 2 * qd + 2 * kd, F = g.n_ff;
     bk::PdlScope pdl(m.pack().has_stq, true);
     // a layer's attention input, its norm on the card of the layer before (model.cpp): the next layer's at a layer's end
+    // The W4A8 route (pre-Blackwell NVFP4 packs, rows > 128): a matrix as int8 through cuBLAS, its
+    // inputs kept FP32 and quantised per token, instead of the FP4 planes. Falls back per matrix.
+    namespace i8 = prefill::fp4_int8;
+    const auto i8_ok = [&](const Mat& w) {
+        return i8::enabled() && !g.native && !mx8 && w.type == 45 && w.gguf_scale == 1.0f && rows > 128 &&
+               i8::eligible(w.rows, w.K);
+    };
+    const auto i8_product = [&](const Mat& w, const float* x, float* y, int64_t ld) {
+        i8::write_matrix(i8_values_, i8_row_scale_, i8_channel_, i8_scratch_, w.w, w.scale, x, w.rows, w.K, rows, st);
+        i8::multiply(i8_values_, i8_row_scale_, i8_channel_, x, y, w.rows, w.K, rows, ld, true, i8_x8_, i8_tok_scale_,
+                     reinterpret_cast<cublasContext*>(blas_), st);
+    };
     const auto attn_input = [&](int l) {
         if (g.native) bk::rms_norm_rows(x_, m.layer(l).attn_norm, tmp_, rows, E, g.rms_eps, st);
         else if (mx8 || m.layer(l).stq_qgkv.blob) stq_rms_norm_f32(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, tmp_, st);
+        else if (i8_ok(m.layer(l).qgkv)) bk::rms_norm_rows(x_, m.layer(l).attn_norm, tmp_, rows, E, g.rms_eps, st);
         else fp4d::rms_norm_quantize(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, a4_, gs_, nullptr, st);
     };
     if (l0 == 0) attn_input(0);
@@ -345,6 +368,7 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
             p.dst = qg_, p.ld_dst = QG;
             mx::run(p, st);
         } else if (w.stq_qgkv.blob) stq_prompt_gemm(dense_of(w.stq_qgkv), tmp_, false, qg_, QG, rows, stq_, st);
+        else if (i8_ok(w.qgkv)) i8_product(w.qgkv, tmp_, qg_, QG);
         else fp4d::product(w.qgkv.w, w.qgkv.scale, QG, E, a4_, gs_, rows, qg_, QG, false, st);
         Prep p;
         p.q = qg_, p.k = qg_ + 2 * qd, p.v = qg_ + 2 * qd + kd, p.ldq = p.ldk = p.ldv = QG, p.pos = pos;
@@ -374,6 +398,8 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
             mul(w.o, att_, tmp_, E);
         } else if (w.stq_o.blob) {
             stq_prompt_gemm(dense_of(w.stq_o), att_, false, tmp_, E, rows, stq_, st);
+        } else if (i8_ok(w.o)) {
+            i8_product(w.o, att_, tmp_, E);
         } else {
             fp4d::quantize(att_, rows, qd, qd, a4_, gs_, st);
             fp4d::product(w.o.w, w.o.scale, E, qd, a4_, gs_, rows, tmp_, E, false, st);
@@ -398,6 +424,19 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         } else if (w.stq_gate.blob && w.stq_up.blob && w.stq_down.blob) {
             stq_prompt_norm_mlp(dense_of(w.stq_gate), dense_of(w.stq_up), dense_of(w.stq_down), x_, w.ffn_norm,
                                 g.rms_eps, mlp_, E, rows, stq_, st);
+        } else if (i8_ok(w.gate) && i8_ok(w.up) && i8_ok(w.down)) {   // the W4A8 route: gate and up as one int32 pair
+            bk::rms_norm_rows(x_, w.ffn_norm, tmp_, rows, E, g.rms_eps, st);
+            i8::write_matrix(i8_values_, i8_row_scale_, i8_channel_, i8_scratch_, w.gate.w, w.gate.scale, tmp_, F, E, rows, st);
+            i8::multiply(i8_values_, i8_row_scale_, i8_channel_, tmp_, reinterpret_cast<float*>(i8_gu_), F, E, rows, 2 * F, false,
+                         i8_x8_, i8_tok_scale_, reinterpret_cast<cublasContext*>(blas_), st);
+            i8::write_matrix(i8_values_, i8_row_scale2_, i8_channel_, i8_scratch_, w.up.w, w.up.scale, tmp_, F, E, rows, st);
+            i8::multiply(i8_values_, i8_row_scale2_, i8_channel_, tmp_, reinterpret_cast<float*>(i8_gu_ + F), F, E, rows, 2 * F,
+                         false, i8_x8_, i8_tok_scale_, reinterpret_cast<cublasContext*>(blas_), st);
+            i8::swiglu(i8_gu_, i8_row_scale_, i8_row_scale2_, i8_tok_scale_, F, rows, i8_hidden_, st);
+            i8::write_matrix(i8_values_, i8_row_scale_, i8_channel_, i8_scratch_, w.down.w, w.down.scale, i8_hidden_, E, F, rows,
+                             st);
+            i8::multiply(i8_values_, i8_row_scale_, i8_channel_, i8_hidden_, mlp_, E, F, rows, E, true, i8_x8_, i8_tok_scale_,
+                         reinterpret_cast<cublasContext*>(blas_), st);
         } else if (!w.stq_gate.blob && !w.stq_up.blob && !w.stq_down.blob) {
             fp4d::rms_norm_quantize_static(x_, w.ffn_norm, g.rms_eps, rows, E, w.in_gate_up, a4_, gs_, st);
             fp4d::swiglu_quantize_static(w.gate.w, w.up.w, w.gate.scale, w.up.scale, F, E, a4_, gs_, rows, w.in_down, a4d_, gsd_, st);
