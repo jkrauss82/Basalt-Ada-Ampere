@@ -46,7 +46,9 @@ public:
         f.param_mid_value = "\">";
         f.param_close = "</atem:parameter>\n";
         f.text_end = "</atem:parameter>";
-        f.trigger = "<atem:function_calls>";
+        // Only a block that opens a message starts the grammar: a <atem:function_calls> tag quoted in reasoning or
+        // in an answer is free text, and must not trap the message in a call it never made.
+        f.trigger = "< |message|><atem:function_calls>";
         // several calls are messages of one reply: <|eom|>, then the next to the tool (the last ends on <|eot|>)
         f.call_head = " to=";
         f.call_join = "<|eom|><|start|>assistant to=";
