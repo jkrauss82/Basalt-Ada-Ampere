@@ -41,10 +41,17 @@ const Kernel& nvfp4_wide(int nt) {
 // Short windows through 8 columns split the line across two 64-row blocks.
 const Kernel& nvfp4_swiglu_wide(int nt) {
     constexpr int pair_tiles = 4, pair_stages = 2;
+    // The paired warps (and their single-float exchange) are a tensor-copy feature: below sm_90 the kernel's
+    // gate warps hand rows through a static RS * kRows float buffer, and an RS=128 shape's 32 KiB of static
+    // shared beside its 72 KiB of dynamic stages passes an sm_86/89 block's 99 KiB opt-in limit - there the
+    // 64-row shapes stand, which is the same kernel body reduced to it and what sm_86 ran before.
     static const Kernel k1 = make_kernel<F, RS_WG, 2, CH, ST, 1, MW_W, 1, kTM>(),
-                        k2 = make_kernel<F, RS_W, 2, CH, pair_stages, 2, pair_tiles, 1, kTM>(),
-                        k4 = make_kernel<F, RS_W, 2, CH, pair_stages, 4, 2, 1, kTM>(),
-                        k8 = make_kernel<F, RS_W, 2, CH, pair_stages, 4, pair_tiles, 2, kTM>();
+                        k2 = kTM ? make_kernel<F, RS_W, 2, CH, pair_stages, 2, pair_tiles, 1, kTM>()
+                                 : make_kernel<F, RS_WG, 2, CH, ST, 2, MW_W, 1, kTM>(),
+                        k4 = kTM ? make_kernel<F, RS_W, 2, CH, pair_stages, 4, 2, 1, kTM>()
+                                 : make_kernel<F, RS_WG, 2, CH, ST, 2, MW_W, 2, kTM>(),
+                        k8 = kTM ? make_kernel<F, RS_W, 2, CH, pair_stages, 4, pair_tiles, 2, kTM>()
+                                 : make_kernel<F, RS_WG, 2, CH, ST, 4, MW_W, 2, kTM>();
     return nt > 4 ? k8 : nt > 2 ? k4 : nt > 1 ? k2 : k1;
 }
 

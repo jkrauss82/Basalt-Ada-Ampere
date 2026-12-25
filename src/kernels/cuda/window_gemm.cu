@@ -253,9 +253,21 @@ int resident(const Kernel& k) {
         if (it != known.end()) {
             per_sm = it->second;
         } else {
-            cudaFuncSetAttribute(k.entry(), cudaFuncAttributeMaxDynamicSharedMemorySize, k.smem);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, k.entry(), k.threads, k.smem);
-            check("window gemm: occupancy");
+            // check both returns: a failed cudaFuncSetAttribute is reported here with the kernel's own numbers, and the
+            // occupancy query starts from a cleared error so check() can't pick up an earlier launch's mistake
+            (void) cudaGetLastError();
+            const cudaError_t attr_err =
+                cudaFuncSetAttribute(k.entry(), cudaFuncAttributeMaxDynamicSharedMemorySize, k.smem);
+            cudaError_t occ_err = cudaSuccess;
+            if (attr_err == cudaSuccess) {
+                occ_err = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, k.entry(), k.threads, k.smem);
+            }
+            if (attr_err != cudaSuccess || occ_err != cudaSuccess) {
+                log::error("basalt", "window gemm: occupancy: kernel %p: threads=%d smem=%zu attr=%s occ=%s",
+                           static_cast<const void*>(k.entry()), k.threads, k.smem,
+                           cudaGetErrorString(attr_err), cudaGetErrorString(occ_err));
+                std::exit(1);
+            }
             per_sm = known[{dev, k.entry()}] = std::max(1, per_sm);
         }
     }
