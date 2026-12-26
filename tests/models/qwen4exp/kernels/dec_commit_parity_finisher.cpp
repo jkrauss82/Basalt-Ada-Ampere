@@ -472,10 +472,19 @@ bool read_ahead_lands(const Lazy& z, cudaStream_t s, char* w, const int32_t* ids
     const float waiting = read_ahead(ring | 0x80000000u), idle = read_ahead(ring);
     std::printf("lazy read-ahead, a %.1f MB projection: from memory %.1f us, repeated %.1f, after a waiting combine %.1f, "
                 "after one that does not wait %.1f\n", WB / 1e6, cold, hot, waiting, idle);
+    // the projections' weights must fit in L2 for a repeat read to be faster than a cold one; an Ada card has
+    // enough L2 for that, an Ampere card (6 MB) does not, and there the check proves nothing
+    cudaDeviceProp prop{};
+    const bool l2_fits = cudaGetDeviceProperties(&prop, 0) == cudaSuccess && prop.l2CacheSize >= WB;
     bool ok = true;
-    if (hot > 0.75f * cold) { std::printf("  lazy read-ahead: L2 does not speed the projection up (no power)\n"); ok = false; }
-    if (waiting > half) { std::printf("  lazy read-ahead: the weights are not in L2 after a waiting combine\n"); ok = false; }
-    if (idle < half) { std::printf("  lazy read-ahead: weights were read beside a combine that does not wait\n"); ok = false; }
+    if (!l2_fits) {
+        std::printf("  lazy read-ahead: the card's L2 (%d bytes) cannot hold the %.1f MB projection; the power check is skipped\n",
+                    prop.l2CacheSize, WB / 1e6);
+    } else {
+        if (hot > 0.75f * cold) { std::printf("  lazy read-ahead: L2 does not speed the projection up (no power)\n"); ok = false; }
+        if (waiting > half) { std::printf("  lazy read-ahead: the weights are not in L2 after a waiting combine\n"); ok = false; }
+        if (idle < half) { std::printf("  lazy read-ahead: weights were read beside a combine that does not wait\n"); ok = false; }
+    }
     CK(cudaEventDestroy(e0)); CK(cudaEventDestroy(e1));
     CK(cudaFree(x)); CK(cudaFree(y)); CK(cudaFree(xq)); CK(cudaFree(flush));
     return ok;

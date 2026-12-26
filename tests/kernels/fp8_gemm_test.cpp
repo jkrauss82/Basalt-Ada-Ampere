@@ -55,6 +55,11 @@ void fill_x(float* d, size_t n, uint64_t seed) {
 int main(int argc, char** argv) {
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("fp8_gemm_test: the FP8 tensor cores (sm_89 or newer) are not on this card; skipped\n");
+        return 77;
+    }
     std::mt19937 rng(3);
     std::normal_distribution<float> nd;
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {

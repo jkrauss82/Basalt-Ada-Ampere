@@ -688,6 +688,11 @@ int main() {
         std::printf("no CUDA device\n");
         return 77;
     }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("gemma4_kernels_parity: no sm_89+ device (the MXFP8 paths need the FP8 tensor cores); skipped\n");
+        return 77;
+    }
     std::mt19937 rng(7);
     run_case({"window layer (256, 8 kv, window 64), ring wrapped, 5 rows", {16, 8, 256, 128, 64, false}, 203, 5}, rng, true);
     run_case({"window layer, 1 row", {16, 8, 256, 128, 64, false}, 150, 1}, rng, true);

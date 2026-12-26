@@ -338,6 +338,11 @@ int main(int argc, char** argv) {
         std::printf("no GPU\n");
         return 77;
     }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("inkling2_prompt_parity: no sm_89+ device (the expert tile kernels trap below sm_89); skipped\n");
+        return 77;
+    }
     cudaStreamCreate(&S);
     if (attn_only) {
         test_attention_prompt();

@@ -661,6 +661,11 @@ int main(int argc, char** argv) {
         std::printf("no CUDA device: skipped\n");
         return 77;
     }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("inkling2_experts_parity: no sm_89+ device (the expert tile kernels trap below sm_89); skipped\n");
+        return 77;
+    }
     const std::string mode = argc > 1 ? argv[1] : "";
     if (mode == "--bench") {
         bench(40, false);

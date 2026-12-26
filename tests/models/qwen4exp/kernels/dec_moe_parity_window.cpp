@@ -5,6 +5,12 @@ namespace dec_moe_parity_test {
 
 // A mixed plan may write only its local pairs. Compare them with the same pairs in an all-local plan.
 static void tile_destinations(LayerCase& c, int rows, int blobs) {
+    // the expert tile kernels trap on a pre-sm_89 card, so this comparison only holds where they run
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("  tile destinations: no sm_89+ device (the expert tile kernels trap below sm_89); skipped\n");
+        return;
+    }
     namespace moe = basalt::kernels::moe;
     const int pairs = rows * (int) KK;
     const size_t elements = (size_t) pairs * H;

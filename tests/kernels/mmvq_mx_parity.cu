@@ -929,6 +929,11 @@ int main(int argc, char** argv) {
         std::printf("mmvq_mx_parity: no GPU\n");
         return 77;
     }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("mmvq_mx_parity: no sm_89+ device (the MXFP8 quantizer needs the FP8 tensor cores); skipped\n");
+        return 77;
+    }
     std::printf("native_mmvq MXFP8 / BF16 (tensor cores, Q8_1 activations)\n");
     capture_case();
     // DeepSeek-V4.1's projections: q_a [1280 x 5120], kv [512 x 5120], sh_down [5120 x 2304], q_b [32768 x 1280],
@@ -938,8 +943,7 @@ int main(int argc, char** argv) {
     native_case(make_matrix(46, 4096, 3072, 16), 9, false, 0xbd55a2ab3fcffc45ULL);
     // The mixer output and the down projections. K=1536 uses 16 warps (frozen hash) when 192 blocks fit in 3*sms;
     // K=4096 and K=6144 switch from 8-row to 16-row tiles past four columns.
-    cudaDeviceProp prop{};
-    const bool k1536_16w = cudaGetDeviceProperties(&prop, 0) == cudaSuccess && prop.multiProcessorCount >= 64;
+    const bool k1536_16w = prop.multiProcessorCount >= 64;
     native_case(make_matrix(46, 3072, 1536, 15), 9, false, k1536_16w ? 0x88ee3991b5bb9a72ULL : 0ULL);
     native_case(make_matrix(46, 3072, 4096, 17), 9, false, 0x28cd5b5d19cbc9c3ULL);
     native_case(make_matrix(46, 3072, 6144, 22), 9, false);

@@ -150,6 +150,11 @@ int main() {
         std::printf("no CUDA device: skipped\n");
         return 77;
     }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("peer_tile_parity: no sm_89+ device (the expert tile kernels trap below sm_89); skipped\n");
+        return 77;
+    }
     struct Shape { int type, n_embd, n_ff; const char* name; };
     const Shape shapes[] = {{40, 2048, 512, "NVFP4 2048 x 512"}, {46, 2048, 512, "MXFP8 2048 x 512"},
                             {40, 2304, 1152, "NVFP4 2304 x 1152"}, {46, 2304, 1152, "MXFP8 2304 x 1152"}};

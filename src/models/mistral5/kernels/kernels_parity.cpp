@@ -834,6 +834,11 @@ int main(int argc, char** argv) {
         std::printf("mistral5_kernels_parity: no GPU\n");
         return 1;
     }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("mistral5_kernels_parity: no sm_89+ device (the MXFP8 paths need the FP8 tensor cores); skipped\n");
+        return 77;
+    }
     try {
         test_residual(expect);
         expect(test_latent_combine(), "latent_combine: weighted rows, normalization and offset");

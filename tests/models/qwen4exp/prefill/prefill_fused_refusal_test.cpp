@@ -142,4 +142,13 @@ struct PrefillFusedRefusalTest {
 
 }  // namespace basalt::prefill
 
-int main() { return basalt::prefill::PrefillFusedRefusalTest::run(); }
+int main() {
+    int ndev = 0;
+    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("prefill_fused_refusal_test: the FP4 tensor-core path (sm_89 or newer) is not on this card; skipped\n");
+        return 77;
+    }
+    return basalt::prefill::PrefillFusedRefusalTest::run();
+}

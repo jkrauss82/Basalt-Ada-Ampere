@@ -57,6 +57,13 @@ T* alloc(size_t n) {
 }  // namespace
 
 int main() {
+    int ndev = 0;
+    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("mistral5_prompt_experts_parity: no sm_89+ device (the MXFP8 paths need the FP8 tensor cores); skipped\n");
+        return 77;
+    }
     Geometry g{};
     g.n_expert = 96, g.n_used = 10, g.n_latent = 768, g.n_ff_exp = 4096, g.clamp = 7.0f;
     const int NE = g.n_expert, K = g.n_used, LT = g.n_latent, F = g.n_ff_exp, R = 700, P = R * K;

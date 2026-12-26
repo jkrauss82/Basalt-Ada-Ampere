@@ -208,6 +208,11 @@ int main(int argc, char** argv) {
         std::printf("skip: no card\n");
         return 77;
     }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("skip: the NVFP4 tensor-core path needs sm_89 or newer\n");
+        return 77;
+    }
     const bool bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
     const int bad = every_value() + random_product(bench);
     std::printf(bad ? "FAILED\n" : "all passed\n");
