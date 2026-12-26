@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <vector>
@@ -132,7 +133,23 @@ int main() {
         // the rows every form of the path has: the residual's three planes and the attention's
         const uint64_t rows = (uint64_t) kChunk * 4 * (3 * 6656 + 2 * 4096 + 8704), pp_stq = PromptPath::bytes(ps.geo, false, true);
         check(pp_stq > rows && pp_stq - rows < 70 * (1ull << 20), "PromptPath::bytes aliases STQ activation scratch (< 70 MiB beside the shared rows)");
-        check(PromptPath::bytes(ps.geo, false, false) - rows < 190 * (1ull << 20), "the NVFP4 path's own buffers");
+        // The fork's W4A8 int8 route reserves its own scratch alongside the NVFP4 path's buffers when it
+        // is on (sm 8.x and BASALT_INT8_PREFILL != 0). The budgets below are the path's own; measure the
+        // NVFP4 one with the route off, and report what the route adds when it is on.
+        const uint64_t mib = 1ull << 20;
+        const char* const i8_saved = std::getenv("BASALT_INT8_PREFILL");
+        setenv("BASALT_INT8_PREFILL", "0", 1);
+        const uint64_t pp_nv = PromptPath::bytes(ps.geo, false, false);
+        setenv("BASALT_INT8_PREFILL", "1", 1);
+        const uint64_t pp_nv_i8 = PromptPath::bytes(ps.geo, false, false);
+        if (i8_saved) {
+            setenv("BASALT_INT8_PREFILL", i8_saved, 1);
+        } else {
+            unsetenv("BASALT_INT8_PREFILL");
+        }
+        std::printf("     int8 W4A8 route scratch: %llu MiB (route %s)\n", (unsigned long long)((pp_nv_i8 - pp_nv) / mib),
+                    pp_nv_i8 > pp_nv ? "on, adding bytes" : "off, adding none");
+        check(pp_nv - rows < 190 * (1ull << 20), "the NVFP4 path's own buffers (int8 route off budget)");
         check(PromptPath::bytes(ps.geo, false, true, 106496) == pp_stq,
               "the existing projection buffers cover 106496 INT8 cells");
         check(PromptPath::bytes(ps.geo, false, true, 262144) == pp_stq + (152ull << 20),

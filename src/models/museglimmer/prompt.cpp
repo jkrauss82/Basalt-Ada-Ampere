@@ -116,7 +116,7 @@ void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq,
         stq_ = StqPromptScratch{};
     }
     wb_ = nullptr, blas_ws_ = nullptr, zero_ = nullptr, dacc_ = nullptr, dact_ = nullptr, cpos_ = nullptr;
-    if (prefill::fp4_int8::enabled() && !g.native && !mx8) {   // the W4A8 route's shared scratch: one matrix's int8 form
+    if (prefill::fp4_int8::enabled() && !has_stq && !g.native && !mx8) {   // the W4A8 route's shared scratch: one matrix's int8 form; an STQ pack never reaches its matrices, so the bytes stay out of its budget
         const size_t max_rows = std::max(2 * qd + 2 * kd, F), max_K = std::max({E, qd, F});
         i8_values_ = c.take<int8_t>(max_rows * max_K);
         i8_row_scale_ = c.take<float>(max_rows), i8_row_scale2_ = c.take<float>(max_rows);
