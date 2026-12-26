@@ -1,6 +1,6 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-ada-lockup-dark.png"><img src="assets/basalt-ada-lockup-light.png" alt="Basalt-Ada" width="460"></picture></p>
 
-**Basalt-Ada** is the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt v0.10.0](https://github.com/jesdga95/basalt/tree/v0.10.0). It runs **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, **Mistral 5 Nano** and **Muse Glimmer 1.5** locally on Linux and Windows x64. The main GPU is an Ada Lovelace card (RTX 40-series) or, on the Ampere route below, a pre-Ada `sm_86` card. Mixture-of-experts models can keep additional experts in system RAM or on peer GPUs (including `-DPEER_AMPERE=ON` for `sm_86` peers). The server speaks the OpenAI and Anthropic APIs.
+**Basalt-Ada** — the fork carries the build brand **Basalt Xenolith** — is the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt v0.10.0](https://github.com/jesdga95/basalt/tree/v0.10.0). It runs **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, **Mistral 5 Nano** and **Muse Glimmer 1.5** locally on Linux and Windows x64. The main GPU is an Ada Lovelace card (RTX 40-series) or, on the Ampere route below, a pre-Ada `sm_86` card. Mixture-of-experts models can keep additional experts in system RAM or on peer GPUs (including `-DPEER_AMPERE=ON` for `sm_86` peers). The server speaks the OpenAI and Anthropic APIs.
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt-Ada web UI while a reply streams" width="720"></p>
 
@@ -19,6 +19,7 @@ Fork issues and pull requests: [KurrynDev13/Basalt-Ada](https://github.com/Kurry
 - **MTP expert LRU cache:** RAM-backed MTP experts with a hot VRAM LRU cache on `<= 16 GiB` GPUs.
 - **Memory trim (`POST /v1/trim` & `TRIM`):** Working-set and conversation trim command plus trim-before-stop grace window at RAM critical on Windows.
 - **Legacy pack backfill (`--legacy-pack`) & converter guards:** `tools/convert/convert.py --legacy-pack`, `--compat-bf16` Q8_0 projections, `--ignore-meta`, and `dflash2/data` compatibility.
+- **W4A8 NVFP4 prompt route (W4A8 = NVFP4 weights read in int8) on pre-Blackwell cards:** on `sm_80`–`sm_89` prompt chunks over 128 rows write each NVFP4 matrix once as int8 (one scale a row, channel scales balancing both sides' magnitudes) and quantise the prompt's FP32 inputs per token; cuBLAS multiplies the pair on the int8 tensor cores. Measured on an RTX A6000 (sm_86) with Muse Glimmer 1.5 30B NVFP4, end to end through the OpenAI API: 968 → 2,283 prompt tok/s at ~12K tokens, 912 → 2,080 at ~24K (≈2.2–2.4×); the int32 sums land at 1.1% of an exact FP32 product against the FP4 route's 9.5% (its activation quantisation). Set `BASALT_INT8_PREFILL=0` to fall back to the FP4 route.
 
 ## Requirements
 
