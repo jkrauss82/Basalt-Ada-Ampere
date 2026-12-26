@@ -62,7 +62,7 @@ namespace session_detail {
 
 constexpr int kLendTierTokens = 4096;   // a prompt this long reads without the VRAM tier, in larger chunks
 constexpr int kStepTailTokens = 48;     // a short prompt/tail below this runs decode windows beside the tier instead of lending it
-constexpr int kStqStepTailTokens = 128; // STQ/EXL3 packs use a wider decode-window tail threshold to avoid lending the VRAM tier
+constexpr int kStqStepTailTokens = 128; // the same for STQ/EXL3 packs; DsModel::cpu_share() lowers it for a short prompt
 
 constexpr int kMaxWindow = kMaxT;   // rows one session's decode window verifies
 
@@ -432,6 +432,22 @@ private:
     std::string dump_dir_, err_;
     int64_t whole_from_ = 0;   ///< the first position to save at or go back to, after a read that left rows short (prefillp::whole_from)
     int64_t kv_valid_ = 0;     ///< upper bound on valid KV cells in VRAM (zeroed by kv_trim(0) so stale checkpoints cannot mount past it)
+    int64_t replay_floor_ = 0;   ///< --prompt-replay: windows from layer replay_layer_ on start here at the earliest
+    int replay_layer_ = 0;
+    int64_t ring_top_ = 0;   ///< the furthest position written since the start or a restore, as far as the window rings remember
+    bool may_go(int64_t pos) {
+        ring_top_ = std::max(ring_top_, (int64_t) hist_.size());   // before a step back shortens what is held
+        return prefillp::may_resume(pos, ring_top_, whole_from_, replay_floor_, ring_top_ - (kWindowSlots - kWindow));
+    }
+    void set_replay_floor(int64_t floor) {
+        if (floor == 0 && replay_floor_ > 0) whole_from_ = 0;   // back at the start, or restored: no replayed row is held
+        if (floor > 0 && floor < replay_floor_)   // rows from before it lower it, and with it where a state is saved from
+            whole_from_ = prefillp::whole_from(0, kWindow, floor, kWindowSlots - kWindow);
+        if (floor == 0 || floor > replay_floor_) ring_top_ = 0;   // a new sequence, or a read whose replay rewrites every ring slot
+        replay_floor_ = floor;
+        for (int c = 0; c < nc_; ++c)
+            if (op_[(size_t) c]) op_[(size_t) c]->window_floor(floor, replay_layer_);
+    }
     static constexpr const char* kSkippedRows = "deepseek41: that position's rows were left short by a prompt read: state is saved or resumed only at a read's stop";
     float *x_ = nullptr, *x2_ = nullptr, *cur_ = nullptr, *normed_ = nullptr, *attn_out_ = nullptr, *moe_out_ = nullptr,
           *sh_out_ = nullptr, *ffn_sum_ = nullptr, *coef_a_ = nullptr, *coef_f_[2] = {nullptr, nullptr},

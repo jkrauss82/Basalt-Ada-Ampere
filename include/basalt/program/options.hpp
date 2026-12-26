@@ -58,6 +58,7 @@ struct CommonOptions {
         return peer < peer_reserves_mib.size() ? peer_reserves_mib[peer] : peer_reserve_mib;
     }
     bool no_prompt_skip = false;  ///< --no-prompt-skip: every prompt row through every layer
+    bool prompt_replay = false;   ///< --prompt-replay: a prompt read's later layers run its last window of rows only
     std::string kv;               ///< --kv: the KV storage, as each model names it (empty: the model's default)
     /// --ablate FILE: an external direction bank applied at inference time by the models that take it.
     std::string ablate_file;
@@ -75,7 +76,7 @@ struct CommonOptions {
     int diag_rows = model::flag_default::diag_rows;
     /// --diag-gpu-cut N: diagnostic, a two-card split's second card from layer N on, whatever the shares give (0: off)
     int diag_gpu_cut = model::flag_default::diag_gpu_cut;
-    /// The engine's expert profile for the model (--expert-profile, else data/profiles/<key>.prof, cli::profile_key),
+    /// The engine's expert profile for the model (--expert-profile, else data/profiles/<key>.prof where the adapter takes it by default),
     /// or the --expert-profile-save file a start places from; empty means none.  A profile decides residency by routing
     /// frequency instead of by first use.
     std::string expert_profile;
