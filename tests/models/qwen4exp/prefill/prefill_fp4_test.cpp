@@ -938,6 +938,11 @@ int parity(cudaStream_t s) {
 int main(int argc, char** argv) {
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+        std::printf("prefill_fp4_test: the NVFP4 tensor-core path (sm_89 or newer) is not on this card; skipped\n");
+        return 77;
+    }
     bool do_bench = true;
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--no-bench") == 0) do_bench = false;
     try {
