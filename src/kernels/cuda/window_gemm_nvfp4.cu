@@ -42,7 +42,6 @@ const Kernel& nvfp4_wide(int nt) {
 // Short windows through 8 columns split the line across two 64-row blocks.
 const Kernel& nvfp4_swiglu_wide(int nt) {
     static const Kernel k1 = make_kernel<F, RS_WG, 2, CH, ST, 1, MW_W, 1, kTM>();
-    static const Kernel k1 = make_kernel<F, RS_WG, 2, CH, ST, 1, MW_W, 1, kTM>();
     if constexpr (kTM) {
         constexpr int pair_tiles = 4, pair_stages = 2;
         static const Kernel k2 = make_kernel<F, RS_W, 2, CH, pair_stages, 2, pair_tiles, 1, kTM>(),
