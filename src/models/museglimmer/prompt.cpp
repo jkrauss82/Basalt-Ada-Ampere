@@ -73,15 +73,6 @@ void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq,
         a4_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) std::max(E, qd)));
         a4d_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) F));
         gs_ = c.take<float>(C), gsd_ = c.take<float>(C);
-        if (prefill::fp4_int8::enabled()) {   // the W4A8 route's shared scratch: one matrix's int8 form at a time
-            const size_t max_rows = std::max(2 * qd + 2 * kd, F), max_K = std::max({E, qd, F});
-            i8_values_ = c.take<int8_t>(max_rows * max_K);
-            i8_row_scale_ = c.take<float>(max_rows), i8_row_scale2_ = c.take<float>(max_rows);
-            i8_channel_ = c.take<float>(max_K);
-            i8_scratch_ = c.take<uint8_t>(prefill::fp4_int8::scratch_bytes((int64_t) max_K));
-            i8_x8_ = c.take<int8_t>(max_K * C), i8_tok_scale_ = c.take<float>(C);
-            i8_gu_ = c.take<int32_t>(2 * F * C), i8_hidden_ = c.take<float>(C * F);
-        }
     }
     if (has_stq) {
         const int64_t max_e = (int64_t) std::max(E, qd);
@@ -108,6 +99,15 @@ void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq,
         stq_ = StqPromptScratch{};
     }
     wb_ = nullptr, blas_ws_ = nullptr, zero_ = nullptr, dacc_ = nullptr, dact_ = nullptr, cpos_ = nullptr;
+    if (prefill::fp4_int8::enabled() && !g.native && !mx8) {   // the W4A8 route's shared scratch: one matrix's int8 form
+        const size_t max_rows = std::max(2 * qd + 2 * kd, F), max_K = std::max({E, qd, F});
+        i8_values_ = c.take<int8_t>(max_rows * max_K);
+        i8_row_scale_ = c.take<float>(max_rows), i8_row_scale2_ = c.take<float>(max_rows);
+        i8_channel_ = c.take<float>(max_K);
+        i8_scratch_ = c.take<uint8_t>(prefill::fp4_int8::scratch_bytes((int64_t) max_K));
+        i8_x8_ = c.take<int8_t>(max_K * C), i8_tok_scale_ = c.take<float>(C);
+        i8_gu_ = c.take<int32_t>(2 * F * C), i8_hidden_ = c.take<float>(C * F);
+    }
     if (use_draft) {
         wb_ = c.take<uint16_t>(E * E);   // the drafter's matrices (its fc blocks [E][E] the largest)
         blas_ws_ = c.take<uint8_t>(kBlasWorkspace);
@@ -133,6 +133,7 @@ PromptPath::~PromptPath() {
     if (io_h_) cudaFreeHost(io_h_);
     if (cpos_h_) cudaFreeHost(cpos_h_);
     if (blas_) cublasDestroy((cublasHandle_t) blas_);
+    if (i8_blas_) cublasDestroy((cublasHandle_t) i8_blas_);
     if (base_ && !m_->shared_region()) cudaFree(base_);
 }
 
@@ -162,16 +163,23 @@ bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
             return false;
         }
     }
-    if (use_draft || (prefill::fp4_int8::enabled() && !m.geo().native && !m.pack().mx8)) {
-        cublasHandle_t h = nullptr;
-        if (cublasCreate(&h) != CUBLAS_STATUS_SUCCESS) {
-            err = "cannot open cuBLAS for the prompt path";
-            return false;
-        }
-        blas_ = h;
+    const bool want_i8 = prefill::fp4_int8::enabled() && !m.geo().native && !m.pack().mx8;
+    if (use_draft || want_i8) {
+        // The int8 route's products pass HOST alpha/beta, the drafter's taps pass DEVICE ones; one handle
+        // cannot serve both, so the route gets its own.  The split card's MainCardBlas serves the taps only.
+        auto make = [&](cublasHandle_t* out, const char* what) {
+            if (cublasCreate(out) != CUBLAS_STATUS_SUCCESS) {
+                err = std::string("cannot open cuBLAS for the prompt path: ") + what;
+                return false;
+            }
+            cublasSetMathMode(*out, CUBLAS_DEFAULT_MATH);
+            return true;
+        };
+        if (use_draft && !make((cublasHandle_t*) &blas_, "the prompt path")) return false;
+        if (want_i8 && !make((cublasHandle_t*) &i8_blas_, "the int8 prefill route")) return false;
         int dev = 0;
         cudaGetDevice(&dev);
-        if (m.cut().split() && dev != m.device()) {   // [split] a later card: its products take the main card's algorithms
+        if (use_draft && m.cut().split() && dev != m.device()) {   // [split] a later card: its products take the main card's algorithms
             main_bits_ = std::make_unique<MainCardBlas>();
             if (!main_bits_->init(m.device(), err)) return false;
             bool ok = cudaEventCreateWithFlags(&tap_sent_, cudaEventDisableTiming) == cudaSuccess;
@@ -183,8 +191,7 @@ bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
                 return false;
             }
         }
-        cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
-        cublasSetPointerMode(h, CUBLAS_POINTER_MODE_DEVICE);   // the matrices' tensor scales are on the device
+        if (blas_) cublasSetPointerMode((cublasHandle_t) blas_, CUBLAS_POINTER_MODE_DEVICE);   // the matrices' tensor scales are on the device
     }
     return unpark(err);
 }
@@ -289,7 +296,7 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
     const auto i8_product = [&](const Mat& w, const float* x, float* y, int64_t ld) {
         i8::write_matrix(i8_values_, i8_row_scale_, i8_channel_, i8_scratch_, w.w, w.scale, x, w.rows, w.K, rows, st);
         i8::multiply(i8_values_, i8_row_scale_, i8_channel_, x, y, w.rows, w.K, rows, ld, true, i8_x8_, i8_tok_scale_,
-                     reinterpret_cast<cublasContext*>(blas_), st);
+                     reinterpret_cast<cublasContext*>(i8_blas_), st);
     };
     const auto attn_input = [&](int l) {
         if (g.native) bk::rms_norm_rows(x_, m.layer(l).attn_norm, tmp_, rows, E, g.rms_eps, st);
@@ -428,15 +435,15 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
             bk::rms_norm_rows(x_, w.ffn_norm, tmp_, rows, E, g.rms_eps, st);
             i8::write_matrix(i8_values_, i8_row_scale_, i8_channel_, i8_scratch_, w.gate.w, w.gate.scale, tmp_, F, E, rows, st);
             i8::multiply(i8_values_, i8_row_scale_, i8_channel_, tmp_, reinterpret_cast<float*>(i8_gu_), F, E, rows, 2 * F, false,
-                         i8_x8_, i8_tok_scale_, reinterpret_cast<cublasContext*>(blas_), st);
+                         i8_x8_, i8_tok_scale_, reinterpret_cast<cublasContext*>(i8_blas_), st);
             i8::write_matrix(i8_values_, i8_row_scale2_, i8_channel_, i8_scratch_, w.up.w, w.up.scale, tmp_, F, E, rows, st);
             i8::multiply(i8_values_, i8_row_scale2_, i8_channel_, tmp_, reinterpret_cast<float*>(i8_gu_ + F), F, E, rows, 2 * F,
-                         false, i8_x8_, i8_tok_scale_, reinterpret_cast<cublasContext*>(blas_), st);
+                         false, i8_x8_, i8_tok_scale_, reinterpret_cast<cublasContext*>(i8_blas_), st);
             i8::swiglu(i8_gu_, i8_row_scale_, i8_row_scale2_, i8_tok_scale_, F, rows, i8_hidden_, st);
             i8::write_matrix(i8_values_, i8_row_scale_, i8_channel_, i8_scratch_, w.down.w, w.down.scale, i8_hidden_, E, F, rows,
                              st);
             i8::multiply(i8_values_, i8_row_scale_, i8_channel_, i8_hidden_, mlp_, E, F, rows, E, true, i8_x8_, i8_tok_scale_,
-                         reinterpret_cast<cublasContext*>(blas_), st);
+                         reinterpret_cast<cublasContext*>(i8_blas_), st);
         } else if (!w.stq_gate.blob && !w.stq_up.blob && !w.stq_down.blob) {
             fp4d::rms_norm_quantize_static(x_, w.ffn_norm, g.rms_eps, rows, E, w.in_gate_up, a4_, gs_, st);
             fp4d::swiglu_quantize_static(w.gate.w, w.up.w, w.gate.scale, w.up.scale, F, E, a4_, gs_, rows, w.in_down, a4d_, gsd_, st);

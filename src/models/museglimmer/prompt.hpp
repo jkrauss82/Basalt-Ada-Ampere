@@ -113,6 +113,8 @@ private:
     uint16_t* wb_ = nullptr;                                    // product's (the drafter's matrices)
     static constexpr size_t kBlasWorkspace = 32u << 20;
     void* blas_ = nullptr;                                      // cublasHandle_t
+    void* i8_blas_ = nullptr;                                   // the int8 route's own handle: its HOST-pointer products must
+                                                                // not interleave with the drafter's DEVICE-pointer taps
     std::unique_ptr<MainCardBlas> main_bits_;                   // [split] on a later card: the main card's algorithms
     PromptPath* main_ = nullptr;                                // [split] on a later card: the main card's path, its taps' home
     cudaStream_t main_st_ = nullptr;

@@ -276,7 +276,7 @@ bool enabled() {
 #endif
 }
 
-bool eligible(int64_t rows, int64_t K) { return rows > 128 && rows % 128 == 0 && K % 64 == 0 && K >= 64; }
+bool eligible(int64_t rows, int64_t K) { return rows > 128 && K % 64 == 0 && K >= 64; }
 
 std::size_t scratch_bytes(int64_t K) { return ScaleScratch::bytes(static_cast<std::size_t>(K)); }
 

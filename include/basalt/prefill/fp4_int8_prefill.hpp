@@ -24,6 +24,7 @@ namespace basalt::prefill::fp4_int8 {
 bool enabled();
 
 /// Whether a matrix of `rows` x `K` may take the route (shape only; the caller checks the type).
+/// Any row count over 128 works: the sampled rows step through the matrix whatever the count.
 bool eligible(int64_t rows, int64_t K);
 
 /// Bytes of the scale scratch for a matrix of `K` columns.
