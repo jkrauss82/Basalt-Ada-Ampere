@@ -391,7 +391,13 @@ size_t scale_count(int64_t rows, int experts) { return (size_t) ((rows + kTileTo
 size_t token_bytes(int64_t tokens, int64_t cols) { return (size_t) tokens * (size_t) cols * sizeof(uint16_t); }
 
 void plan(const int32_t*, int, int32_t*, void*) { fp4_requires_sm89("plan"); }
-void plan_blocks(const int32_t*, int, int32_t*, int32_t*, void*, int32_t*) { fp4_requires_sm89("plan_blocks"); }
+void plan_blocks(const int32_t*, int, int32_t*, int32_t*, void*, int32_t*, void*) { fp4_requires_sm89("plan_blocks"); }
+size_t map_bytes(int64_t, int) { return 0; }
+size_t batch_h_bytes(int64_t rows, int ff, int experts) { return a4_bytes(rows, ff, experts); }
+bool batch_supported(int, int) { return false; }
+void quantize_batch_tokens(const float*, const uint16_t*, int64_t, int, int, void*, float*, void*) {
+    fp4_requires_sm89("quantize_batch_tokens");
+}
 void rebase(const int32_t*, int, int32_t*, void*) { fp4_requires_sm89("rebase"); }
 void quantize(const float*, const int32_t*, const int32_t*, const int32_t*, int, void*, float*, int64_t, int64_t, int64_t, void*, bool) { fp4_requires_sm89("quantize"); }
 void quantize_f16(const uint16_t*, const int32_t*, const int32_t*, int, void*, float*, int64_t, int64_t, int64_t, void*) {

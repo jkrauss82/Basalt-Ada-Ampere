@@ -129,6 +129,13 @@ int main(int argc, char** argv) {
         ss.qsa_states = nullptr;
     }
     if (mode == "nvfp4-a3b") {   // a card's half of every expert has other widths than the model's: the flat batch must take those
+        cudaDeviceProp prop{};
+        if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major * 10 + prop.minor < 89) {
+            // the flat batch runs on the FP4 tensor cores; a pre-Ada card never takes it (fp4::batch_supported is
+            // false there), so the two width assertions below cannot hold - the layout sweep above still ran
+            std::printf("prefill_layout_test: the flat NVFP4 batch (sm_89 or newer) is not on this card; flat-layout assertions skipped\n");
+            return fails ? 1 : 0;
+        }
         cases += 2;
         if (!basalt::prefill::detail::fp4_fused_layout(16384, true)) {
             ++fails;
