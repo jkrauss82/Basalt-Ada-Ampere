@@ -46,7 +46,13 @@ size_t scale_count(int64_t rows, int experts) {
 }
 size_t token_bytes(int64_t tokens, int64_t cols) { return (size_t) tokens * (size_t) (cols / 2 + cols / 16); }
 
-bool batch_supported() { return true; }
+bool batch_supported(int, int) { return true; }
+size_t batch_h_bytes(int64_t rows, int ff, int experts) { return a4_bytes(rows, ff, experts); }
+size_t map_bytes(int64_t, int) { return 0; }
+void quantize_batch_tokens(const float* x32, const uint16_t* x16, int64_t tokens, int cols, int, void* a4, float* gs, void* stream) {
+    if (x32) quantize_tokens(x32, tokens, cols, cols, a4, gs, stream);
+    else quantize_tokens_f16(x16, tokens, cols, cols, a4, gs, stream);
+}
 bool tma_fits(int n_embd, int ff) { return tma::fits(n_embd, ff); }
 
 void plan(const int32_t* bounds, int n, int32_t* tile_off, void* stream) {
@@ -54,7 +60,7 @@ void plan(const int32_t* bounds, int n, int32_t* tile_off, void* stream) {
     ck(cudaGetLastError(), "plan");
 }
 
-void plan_blocks(const int32_t* bounds, int n, int32_t* tile_off, int32_t* blk_off, void* stream, int32_t* blk_gate) {
+void plan_blocks(const int32_t* bounds, int n, int32_t* tile_off, int32_t* blk_off, void* stream, int32_t* blk_gate, void*) {
     if (n <= 0 || n > 1024) { basalt::log::error("basalt", "prefill fp4: %d experts to plan", n); core::end_engine(1); }
     plan_blocks_kernel<<<1, (n + 31) / 32 * 32, 0, (cudaStream_t) stream>>>(bounds, n, tile_off, blk_off, blk_gate, tma::kGateTiles);
     ck(cudaGetLastError(), "plan blocks");
@@ -385,7 +391,13 @@ size_t scale_count(int64_t rows, int experts) { return (size_t) ((rows + kTileTo
 size_t token_bytes(int64_t tokens, int64_t cols) { return (size_t) tokens * (size_t) cols * sizeof(uint16_t); }
 
 void plan(const int32_t*, int, int32_t*, void*) { fp4_requires_sm89("plan"); }
-void plan_blocks(const int32_t*, int, int32_t*, int32_t*, void*, int32_t*) { fp4_requires_sm89("plan_blocks"); }
+void plan_blocks(const int32_t*, int, int32_t*, int32_t*, void*, int32_t*, void*) { fp4_requires_sm89("plan_blocks"); }
+size_t map_bytes(int64_t, int) { return 0; }
+size_t batch_h_bytes(int64_t rows, int ff, int experts) { return a4_bytes(rows, ff, experts); }
+bool batch_supported(int, int) { return false; }
+void quantize_batch_tokens(const float*, const uint16_t*, int64_t, int, int, void*, float*, void*) {
+    fp4_requires_sm89("quantize_batch_tokens");
+}
 void rebase(const int32_t*, int, int32_t*, void*) { fp4_requires_sm89("rebase"); }
 void quantize(const float*, const int32_t*, const int32_t*, const int32_t*, int, void*, float*, int64_t, int64_t, int64_t, void*, bool) { fp4_requires_sm89("quantize"); }
 void quantize_f16(const uint16_t*, const int32_t*, const int32_t*, int, void*, float*, int64_t, int64_t, int64_t, void*) {

@@ -4,8 +4,10 @@
 // tables unchecked, and the kernel read address 0 instead of ending the request.  Each path is driven to its blob
 // table with the stale entry and no routing, so every expert takes the resident branch: the refusal is the exact
 // words, returned before any launch.  The cache is checked first - the live slots resolve, the one past them does
-// not.  The geometry is the active shape's, with a small expert count and layer range; the layout is loaded
-// process-wide, because the fp4 and MXFP8 paths read their layer's row at construction.  Exit 77 without a CUDA
+// not.  A second check: each path takes the streamed entries of its step, which a loop adapter gives a layer more than
+// one of.  The geometry is the active shape's, with a small expert count and layer range; the layout is loaded
+// process-wide, because the fp4 and MXFP8 paths read their layer's row at construction.  The argument a3b takes the
+// 2048-wide shape.  Exit 77 without a CUDA
 // device.  The struct's name is the friend declaration prefill.hpp makes for it (the WeightTableFixture pattern).
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -73,6 +75,9 @@ struct PrefillFusedRefusalTest {
         // the geometry at the active shape's constants, with a small expert count and layer range
         ModelGeometry g;
         g.n_embd = s.embd;
+        g.n_head = s.heads;
+        g.ssm_v_heads = s.gdn_v;
+        g.idx_key_dim = s.idx_dim;
         g.hc_lr = s.lr;
         g.n_ff = s.ff;
         g.n_layers = LAYERS;
@@ -131,18 +136,32 @@ struct PrefillFusedRefusalTest {
                         bad = 1;
                     }
                 }
+                // step 1 runs layer 0 again: its streamed entry is expert 0, which has no slot, and step 0's is another.
+                // Taken from the step the walk reaches expert 1's stale slot, taken from the layer it stops at expert 0.
+                host_res[0] = -1;
+                ch.seq = {{0, (int32_t) NEXP - 1, nullptr, -1, nullptr}, {0, 0, nullptr, -1, nullptr}};
+                ch.seq_start = {0, 1, 2};
+                ch.cur_step = 1;
+                for (const Path& path : paths) {
+                    err.clear();
+                    if (path.call(e) || err != want) {
+                        std::printf("FAIL: %s, second step of a layer: %s\n", path.name, err.empty() ? "accepted the stale slot" : err.c_str());
+                        bad = 1;
+                    }
+                }
+                ch.seq.clear();
             }
         }   // the destructor frees what init made
         cudaStreamDestroy(cs);
         if (bad) return 1;
-        std::printf("ok - the three fused paths refuse a stale slot\n");
+        std::printf("ok - the three fused paths refuse a stale slot and take their step's entries\n");
         return 0;
     }
 };
 
 }  // namespace basalt::prefill
 
-int main() {
+int main(int argc, char** argv) {
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
     cudaDeviceProp prop{};
@@ -150,5 +169,7 @@ int main() {
         std::printf("prefill_fused_refusal_test: the FP4 tensor-core path (sm_89 or newer) is not on this card; skipped\n");
         return 77;
     }
+    if (argc > 1 && std::string(argv[1]) == "a3b")
+        basalt::models::qwen4exp::active_shape_index_ref() = basalt::models::qwen4exp::kA3bShape;
     return basalt::prefill::PrefillFusedRefusalTest::run();
 }
