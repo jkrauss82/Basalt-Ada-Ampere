@@ -355,11 +355,11 @@ bool token_planes_match(const F4& f, const Layer& L, const float* x_dev, const i
     ck(cudaMemcpy(gt.data(), gst.p, gt.size() * 4, cudaMemcpyDeviceToHost), "d");
     ck(cudaMemcpy(tox.data(), f.tox.p, tox.size() * 4, cudaMemcpyDeviceToHost), "d");
     int64_t bad = 0;
-#if BASALT_CUDA_CC < 100   // both are plain FP16 rows with a scale a row
+#if BASALT_CUDA_CC < 100   // sm_89: both are plain int8 rows with a scale a row
     for (size_t p = 0; p < (size_t) rows; ++p) {
         const size_t t = (size_t) L.src[p];
         bad += std::memcmp(&gs[p], &gt[t], 4) != 0;
-        bad += std::memcmp(tiles.data() + p * N * 2, tok.data() + t * N * 2, (size_t) N * 2) != 0;
+        bad += std::memcmp(tiles.data() + p * N, tok.data() + t * N, (size_t) N) != 0;
     }
 #else
     const uint8_t* scales = tok.data() + (size_t) L.T * (N / 2);
