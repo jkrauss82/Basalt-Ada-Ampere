@@ -499,6 +499,7 @@ int main() {
         CHECK(cudaSetDevice(0) == cudaSuccess);
         constexpr uint64_t kShareStride = 4ull << 20;
         constexpr int kShareTokens = 4096;
+        constexpr int kPeerDevice = 1;  // the tier's second card, the one the reserves are read on
         prefill::PeerShare::Dims ref_base;
         ref_base.n_embd = kDim;
         ref_base.n_ff = kDim;
@@ -507,7 +508,7 @@ int main() {
         ref_base.max_tokens = kShareTokens;
         ref_base.max_rows = (int64_t) kShareTokens * 4;
         ref_base.n_expert = kExperts;
-        const uint64_t base_peer = prefill::PeerShare::peer_bytes(ref_base);
+        const uint64_t base_peer = prefill::PeerShare::peer_bytes(ref_base, kPeerDevice);
         // Leave enough room for open_plain + base PeerShare + peer slots, with < acc_keep (84 MiB) above tight_mib.
         const uint64_t headroom = base_peer + (64ull << 20) + (uint64_t) kExperts * one_each;
         if (mem1_ok && free1 > headroom + (256ull << 20)) {
@@ -538,7 +539,7 @@ int main() {
                     const prefill::PeerShare::Dims& td = tier.peer_share()->dims();
                     const uint64_t tight_bytes = (uint64_t) tight_mib << 20;
                     CHECK(td.peer_reserve_bytes == tight_bytes);
-                    CHECK(prefill::PeerShare::peer_bytes(td) <= base_peer);
+                    CHECK(prefill::PeerShare::peer_bytes(td, kPeerDevice) <= base_peer);
                     uint64_t f_after = 0, t_after = 0;
                     CHECK(cudaSetDevice(1) == cudaSuccess);
                     CHECK(core::device_memory(-1, f_after, t_after, why1));
@@ -574,7 +575,7 @@ int main() {
                 if (ok && tier.peer_share()) {
                     const prefill::PeerShare::Dims& td = tier.peer_share()->dims();
                     CHECK(td.peer_reserve_bytes == (64ull << 20));
-                    CHECK(prefill::PeerShare::peer_bytes(td) > base_peer);
+                    CHECK(prefill::PeerShare::peer_bytes(td, kPeerDevice) > base_peer);
                     CHECK(td.stage_bufs == 4 && td.launch_rows == 4096);
                     uint64_t f_after = 0, t_after = 0;
                     CHECK(cudaSetDevice(1) == cudaSuccess);
