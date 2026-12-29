@@ -20,6 +20,7 @@
 #include <iterator>
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
+#include "basalt/kernels/dense_ops.hpp"
 
 namespace basalt::models::museglimmer::vision {
 
