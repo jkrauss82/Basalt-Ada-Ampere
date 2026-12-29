@@ -4,6 +4,8 @@
 // activations as f16 pairs, BF16 weights against int8 activations as bf16 pairs, each conversion exact, so a k16 MMA
 // from zero is the block's exact dot product up to its fp32 accumulation.
 
+#include "basalt/kernels/narrow_bf16.cuh"
+
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -49,10 +51,10 @@ __device__ __forceinline__ uint32_t s8x2_bf16x2(uint32_t w) {
     return *reinterpret_cast<const uint32_t*>(&b);
 }
 
-/// Two E4M3 codes (the low 16 bits) as an f16 pair, exactly.
+/// Two E4M3 codes (the low 16 bits) as an f16 pair, exactly.  Where the card has FP8 conversions (sm_89 and newer)
+/// this is `cvt.rn.f16x2.e4m3x2`; below it the same bits come from an integer reconstruction (narrow_bf16.cuh).
 __device__ __forceinline__ uint32_t e4m3x2_half2(uint32_t w) {
-    const __half2_raw h = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w & 0xFFFFu), __NV_E4M3);
-    return *reinterpret_cast<const uint32_t*>(&h);
+    return basalt::kernels::e4m3x2_f16x2(w & 0xFFFFu);
 }
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800

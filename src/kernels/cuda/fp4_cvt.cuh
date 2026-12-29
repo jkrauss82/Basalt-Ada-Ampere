@@ -1,5 +1,7 @@
 #pragma once
 
+#include "basalt/kernels/narrow_bf16.cuh"
+
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #include <cstdint>
@@ -53,8 +55,8 @@ __device__ __forceinline__ void e4m3x4_f16x2(uint32_t w, uint32_t& lo, uint32_t&
 // The two E4M3 scale bytes of one raw NVFP4 block (db = the 16-bit pair, low byte = group 2b) as the FP16 pair
 // {s_2b, s_2b + 1}. E4M3 -> FP16 is exact, subnormals included.
 __device__ __forceinline__ __half2 nv4_scale_pair(uint32_t db) {
-    const __half2_raw hr = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) db, __NV_E4M3);
-    return *reinterpret_cast<const __half2*>(&hr);   // the codes convert to their true E2M1 values: the scale stays raw
+    const uint32_t h = e4m3x2_f16x2(db);   // cvt.rn.f16x2.e4m3x2 where the card has it, the reconstruction below sm_89
+    return *reinterpret_cast<const __half2*>(&h);   // the codes convert to their true E2M1 values: the scale stays raw
 }
 
 }  // namespace basalt::kernels
