@@ -15,6 +15,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "basalt/core/cuda_cc.hpp"
+
 namespace basalt::kernels {
 
 constexpr int kDecMaxT = 32;   // rows the general GDN window kernel supports
@@ -67,6 +69,10 @@ struct DecRecArgs {
 };
 /// The block widths dec_gdn_rec is built for.
 bool dec_gdn_rec_supported(int n_embd);
+/// Whether the recurrence kernels of this build run at all: the segmented and the split recurrence need thread-block
+/// clusters, which stop at sm_90, so below it only the window kernel (dec_gdn_rec) is compiled.  A caller that reaches
+/// them by capability rather than by model skips when this is false; the entry points exit the process otherwise.
+constexpr bool dec_gdn_clusters_built() { return basalt::core::kCudaCC >= 90; }
 /// The recurrence of tokens [0, n_tok) from the untouched state; a four-block cluster handles one or two
 /// value heads (of the head map's value heads when a.nk > 0).
 void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream);

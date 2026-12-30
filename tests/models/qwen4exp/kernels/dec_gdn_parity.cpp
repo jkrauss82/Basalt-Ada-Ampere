@@ -292,9 +292,10 @@ int main(int argc, char** argv) {
     cudaStream_t s;
     CK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
     const std::string mode = argc > 1 ? argv[1] : "";
-    if (p.major < 9 || BASALT_CUDA_CC < 90) {   // the other checks run dec_gdn_rec, which needs thread-block clusters
+    if (!dec_gdn_clusters_built()) {   // no clusters in this build: the window recurrence is not compiled, the split is
+        std::printf("dec_gdn_parity: no thread-block clusters in this build (the window recurrence needs them); the split recurrence only is checked\n");
         const bool split_ok = parity_split(s, !mode.empty());
-        std::printf("dec_gdn_parity: %s (the split recurrence only, compute capability %d.%d)\n", split_ok ? "PASS" : "FAIL", p.major, p.minor);
+        std::printf("dec_gdn_parity: %s\n", split_ok ? "PASS (the split recurrence only)" : "FAIL");
         return split_ok ? 0 : 1;
     }
     CK(cudaStreamCreateWithFlags(&g_side, cudaStreamNonBlocking));

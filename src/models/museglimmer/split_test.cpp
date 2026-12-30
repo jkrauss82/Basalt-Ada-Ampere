@@ -531,7 +531,9 @@ int main() {
         const uint64_t gcell = ((uint64_t) kv_cell_bytes(KvType::I8, 2, 128) + 15) & ~(uint64_t) 15;
         check(ss.layer[3] == expected_layer + 2 * gcell * 8192, "STQ global layer bytes match packed STQ slab + KV");
         const uint64_t pp_nv = PromptPath::bytes(ps.geo, false, false), pp_stq = PromptPath::bytes(ps.geo, false, true);
-        check(pp_stq > pp_nv && (pp_stq - pp_nv) < (uint64_t) kChunk * 20 * 1024,
+        // STQ's own buffers are carved from the attention and the residual planes the NVFP4 path already takes, so its
+        // bytes are the NVFP4 path's plus the scratch the planes do not cover: never more than a row's worth a chunk.
+        check(pp_stq >= pp_nv && (pp_stq - pp_nv) < (uint64_t) kChunk * 20 * 1024,
               "PromptPath::bytes aliases STQ activation scratch (< 20 KiB a row beside NVFP4)");
 
         // The fork's W4A8 int8 prompt route reserves its own scratch alongside the NVFP4 path's buffers when

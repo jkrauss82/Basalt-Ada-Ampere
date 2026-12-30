@@ -180,9 +180,15 @@ int top_prob_parity() {
     }
     if (!any_fused) {
         // the fused-vs-unfused comparison is the point of this section: a run where no geometry launched it
-        // proves nothing about the decomposition, whatever the unfused checks say
-        std::printf("  top_prob: WARNING no geometry ran the fused launch on this device\n");
-        ++bad;
+        // proves nothing about the decomposition, whatever the unfused checks say.  The fused launch needs thread-block
+        // clusters, so a build without them never runs it and has nothing to say about it.
+        int major = 0;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0) == cudaSuccess && major < 9) {
+            std::printf("  top_prob: SKIPPED no thread-block clusters on this device (the fused launch needs them)\n");
+        } else {
+            std::printf("  top_prob: WARNING no geometry ran the fused launch on this device\n");
+            ++bad;
+        }
     }
     cudaStreamDestroy(s);
     return bad;
@@ -219,7 +225,7 @@ int main(int argc, char** argv) {
 
     bad += probe_parity();
     bad += split_parity(false);
-    bad += top_prob_parity();
+    bad += top_prob_parity();   // below sm_90 the fused launch is not compiled, and that section says so and returns 0
 
     std::printf("\nsampler: %d failures\n", bad);
     if (bad) return 1;

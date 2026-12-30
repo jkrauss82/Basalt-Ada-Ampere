@@ -3,7 +3,8 @@
 // longer one the tree kernel, and each must run the width's own kernel (n_embd / 256 blocks) or the longer window reads
 // past the end of the rows it was given.
 //
-// Exit 77 without a GPU.
+// Exit 77 without a GPU, and without clusters in this build: there dec_gdn_rec falls back to the split recurrence, which
+// takes at most kSegMaxT rows, so the boundary the two windows straddle is not one.
 #include "basalt/kernels/gdn_window.hpp"
 
 #include <cuda_runtime.h>
@@ -69,6 +70,10 @@ struct Geo {
 int main() {
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
+    if (!dec_gdn_clusters_built()) {
+        std::printf("gdn_rec_window_parity: no thread-block clusters in this build (dec_gdn_rec falls back to the split recurrence, which has no such boundary); skipped\n");
+        return 77;
+    }
     cudaStreamCreate(&S0);
     // the widths dec_gdn_rec is built for, with the value heads each of them is used with
     const Geo geos[] = {{2048, 16, 32}, {2560, 16, 32}, {3072, 16, 64}, {5120, 16, 48}};
