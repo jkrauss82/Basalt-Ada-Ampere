@@ -2,8 +2,7 @@
 // the norm), against dec_gdn_rec_seg (a cluster per head) bitwise: h, gates, betas, the raw qkv channels, y, y16 and the q8_1 rows, over
 // segment mixes up to the batch window's 16 rows, with and without SegDst, both widths and both output gates, the
 // norm in place (a.o == a.y), and tree segments (a parent per row).  dec_gdn_rec_seg is itself bitwise to dec_gdn_rec per segment (dec_gdn_parity).
-// Exit 77 without a GPU.  Without thread-block clusters in the build (below sm_90) only the gates are checked: the
-// segmented and split recurrence is not compiled there.
+// Below sm_90 there are no clusters: the reference is dec_gdn_rec per segment.  Exit 77 without a GPU.
 #include "basalt/kernels/gdn_window.hpp"
 
 #include <cuda_runtime.h>
@@ -129,8 +128,23 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
     for (int p = 0; p < 2; ++p) {
         DecRecArgs b = a;
         b.h = o[p].h; b.gate = o[p].gate; b.beta = o[p].beta; b.y = o[p].y; b.y16 = o[p].y16; b.yq = o[p].yq;
-        if (p == 0) dec_gdn_rec_seg(b, d_rows, 0, (int) seg.size(), max_n, S0, dd[0]);
-        else {
+        if (p == 0) {
+#if BASALT_CUDA_CC >= 90
+            dec_gdn_rec_seg(b, d_rows, 0, (int) seg.size(), max_n, S0, dd[0]);
+#else
+            for (size_t k = 0, r = 0; k < seg.size(); r += seg[k++]) {
+                DecRecArgs c = b;
+                c.state = states[k];
+                c.tree_parent = first[k].tree_parent;
+                c.qkv += r * C; c.x += r * E; c.z += r * VD;
+                c.h += r * C; c.gate += r * g.h_v; c.beta += r * g.h_v;
+                if (use_dst) { c.qkv_out = dh[0][k].qkv; c.h = dh[0][k].h; c.gate = dh[0][k].gate; c.beta = dh[0][k].beta; }
+                c.y += r * VD; c.y16 += r * VD; c.o = o[0].o + r * VD;
+                c.yq = (char*) b.yq + r * (VD / 32) * 36;
+                dec_gdn_rec(c, seg[k], S0);
+            }
+#endif
+        } else {
             b.o = o[p].o;
             dec_gdn_gates(b, rows, gates, S0);
             dec_gdn_rec_seg_split(b, d_rows, 0, (int) seg.size(), max_n, rows, S0, dd[1], 0, 0, gates);
@@ -205,16 +219,6 @@ void check_added(int E, int HV) {
 int main() {
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
-    // the gates alone (check_added) run below sm_90 too; everything else is the segmented and split recurrence, which needs
-    // thread-block clusters and is not compiled without them
-    if (!dec_gdn_clusters_built()) {
-        std::printf("gdn_seg_split_parity: no thread-block clusters in this build (the segmented and split recurrence need them); the gates alone are checked\n");
-        cudaStreamCreate(&S0);
-        const Geo g{5120, 16, 48};
-        check_added(g.n_embd, g.h_v);
-        std::printf("%s\n", fails ? "FAIL" : "PASS");
-        return fails ? 1 : 0;
-    }
     cudaStreamCreate(&S0);
     const Geo big{5120, 16, 48}, mid{3072, 16, 64}, small{2560, 16, 32};
     const std::vector<std::vector<int>> mixes = {{1, 1}, {5, 3}, {8, 8}, {2, 14}, {16}, {4, 4, 4}, {9, 7}};
