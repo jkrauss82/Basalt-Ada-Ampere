@@ -34,7 +34,6 @@ namespace {
 namespace mmq = basalt::prefill::mmq;
 
 constexpr int N = 4096, FF = 2048, K = 6, E = 48, T = 2048;
-constexpr int kPeer = 1;  // the second card, which every share below is opened on
 constexpr ggml_type kGu = GGML_TYPE_Q2_K, kDown = GGML_TYPE_Q3_K;
 
 #include "peer_share_reference.inc"
@@ -459,7 +458,7 @@ int main() {
                     dr.group_bytes = g.stride * 4;
                     dr.fused_act = true;
                     dr.reduce_primary = true;
-                    const size_t open_b = (size_t) basalt::prefill::PeerShare::peer_bytes(dr, kPeer);
+                    const size_t open_b = (size_t) basalt::prefill::PeerShare::peer_bytes(dr, 1);
                     const size_t acc_lo_b = (size_t) T_lo * (size_t) N * 4;
                     const size_t wp_b = (size_t) (3 * mmq::kGatherGroupMax) * sizeof(void*);
                     const size_t one_sb =
@@ -580,7 +579,7 @@ int main() {
                     dg.fused_act = true;
                     dg.reduce_primary = true;
                     const int base_cap = dg.stage_bufs * dg.stage_experts;
-                    const size_t open_b = (size_t) basalt::prefill::PeerShare::peer_bytes(dg, kPeer);
+                    const size_t open_b = (size_t) basalt::prefill::PeerShare::peer_bytes(dg, 1);
                     const size_t acc_hi_b = (size_t) T * (size_t) N * 4;
                     const size_t acc_lo_b = (size_t) T_lo * (size_t) N * 4;
                     const size_t wp_b = (size_t) (3 * mmq::kGatherGroupMax) * sizeof(void*);
@@ -744,7 +743,7 @@ int main() {
             {
                 basalt::prefill::PeerShare::Dims df = d;
                 df.reduce_tokens = T;
-                const uint64_t delta = basalt::prefill::PeerShare::peer_bytes(df, kPeer) - basalt::prefill::PeerShare::peer_bytes(d, kPeer);
+                const uint64_t delta = basalt::prefill::PeerShare::peer_bytes(df, 1) - basalt::prefill::PeerShare::peer_bytes(d, 1);
                 basalt::prefill::PeerShare fixed_sh, bad_f;
                 std::string ferr;
                 if (delta != basalt::core::cuda_malloc_bytes((size_t) T * (size_t) N * 4) ||
