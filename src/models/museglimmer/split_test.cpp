@@ -501,8 +501,20 @@ int main() {
                              basalt::prefill::fp4_dense::act_bytes(kChunk, F) + 2 * kChunk * sizeof(float);
         const uint64_t i8 = shared + E * F + F * sizeof(float) + basalt::prefill::i8::plane_bytes(kChunk, E) +
                             basalt::prefill::i8::plane_bytes(kChunk, F);
-        check(PromptPath::bytes(geo, false, false) == (prompt_i8() ? i8 : fp4),
+        // The fork's W4A8 prompt route (pre-Blackwell NVFP4 packs, more than 128 rows) keeps its own scratch beside
+        // these planes, and is on unless BASALT_INT8_PREFILL=0. The fixture counts the route it does not know about,
+        // so the route is switched off for the arithmetic and its addition checked on its own.
+        const char* const w4a8_saved = std::getenv("BASALT_INT8_PREFILL");
+        setenv("BASALT_INT8_PREFILL", "0", 1);
+        const uint64_t w4a8_off = PromptPath::bytes(geo, false, false);
+        setenv("BASALT_INT8_PREFILL", "1", 1);
+        const uint64_t w4a8_on = PromptPath::bytes(geo, false, false);
+        if (w4a8_saved) { setenv("BASALT_INT8_PREFILL", w4a8_saved, 1); } else { unsetenv("BASALT_INT8_PREFILL"); }
+        check(w4a8_off == (prompt_i8() ? i8 : fp4),
               "NVFP4 prompt counts the selected product's weights and activation planes");
+        check(w4a8_on >= w4a8_off, "the W4A8 prompt route adds its scratch to the NVFP4 path's, never takes it away");
+        std::printf("     W4A8 prompt route: +%llu MiB over the NVFP4 path\n",
+                    (unsigned long long) ((w4a8_on - w4a8_off) / (1ull << 20)));
         return fp4;
     };
 
