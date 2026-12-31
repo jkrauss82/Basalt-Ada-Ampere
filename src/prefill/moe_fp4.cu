@@ -416,6 +416,7 @@ void run_experts(const Group&, int, int, void*) { fp4_requires_sm89("run_experts
 int run_group(const Group&, int64_t, void*) { fp4_requires_sm89("run_group"); }
 void run_batch(const Batch&, void*) { fp4_requires_sm89("run_batch"); }
 bool batch_supported() { return false; }
+bool group_h_f16() { return false; }   // a group's h stays FP32; no FP4 group runs here to hold it in FP16
 bool tma_fits(int, int) { return false; }
 void warm() {}
 }  // namespace basalt::prefill::fp4
