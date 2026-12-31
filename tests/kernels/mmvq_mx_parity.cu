@@ -621,6 +621,10 @@ int main(int argc, char** argv) {
         std::printf("mmvq_mx_parity: no GPU\n");
         return 77;
     }
+    if (!basalt::prefill::mxfp8::built()) {
+        std::printf("mmvq_mx_parity: this build has no MXFP8 route (the product needs the FP8 tensor cores); skipped\n");
+        return 77;
+    }
     std::printf("native_mmvq MXFP8 / BF16 (tensor cores, Q8_1 activations)\n");
     capture_case();
     // DeepSeek-V4.1's projections: q_a [1280 x 5120], kv [512 x 5120], sh_down [5120 x 2304], q_b [32768 x 1280],

@@ -19,6 +19,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <random>
@@ -546,8 +547,23 @@ int main() {
         const uint64_t gcell = ((uint64_t) kv_cell_bytes(KvType::I8, 2, 128) + 15) & ~(uint64_t) 15;
         check(ss.layer[3] == expected_layer + 2 * gcell * 8192, "STQ global layer bytes match packed STQ slab + KV");
         const uint64_t pp_nv = fp4_reference(ps.geo), pp_stq = PromptPath::bytes(ps.geo, false, true);
-        check(pp_stq > pp_nv && (pp_stq - pp_nv) < (uint64_t) kChunk * 20 * 1024,
+        // STQ's own buffers are carved from the attention and the residual planes the NVFP4 path already takes, so its
+        // bytes are the NVFP4 path's plus the scratch the planes do not cover: never more than a row's worth a chunk,
+        // and equal to them where the planes already leave room for everything.
+        check(pp_stq >= pp_nv && (pp_stq - pp_nv) < (uint64_t) kChunk * 20 * 1024,
               "PromptPath::bytes aliases STQ activation scratch (< 20 KiB a row beside NVFP4)");
+
+        // The int8 W4A8 prompt route reserves its own scratch alongside the NVFP4 path's buffers when it is on; report
+        // what it adds, without leaving the switch flipped.
+        const uint64_t mib = 1ull << 20;
+        const char* const i8_saved = std::getenv("BASALT_INT8_PREFILL");
+        setenv("BASALT_INT8_PREFILL", "0", 1);
+        const uint64_t pp_nv_off = PromptPath::bytes(ps.geo, false, false);
+        setenv("BASALT_INT8_PREFILL", "1", 1);
+        const uint64_t pp_nv_on = PromptPath::bytes(ps.geo, false, false);
+        if (i8_saved) { setenv("BASALT_INT8_PREFILL", i8_saved, 1); } else { unsetenv("BASALT_INT8_PREFILL"); }
+        std::printf("     int8 W4A8 route scratch: %llu MiB (route %s)\n", (unsigned long long) ((pp_nv_on - pp_nv_off) / mib),
+                    pp_nv_on > pp_nv_off ? "on, adding bytes" : "off, adding none");
         check(PromptPath::bytes(ps.geo, false, true, 106496) == pp_stq,
               "the existing projection buffers cover 106496 INT8 cells");
         check(PromptPath::bytes(ps.geo, false, true, 262144) == pp_stq + 2 * ((128ull << 20) - (uint64_t) kChunk * 6656 * 4),

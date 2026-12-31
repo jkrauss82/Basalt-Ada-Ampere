@@ -15,6 +15,7 @@
 
 #include "basalt/kernels/kv_fp4.cuh"
 #include "basalt/kernels/nvfp4_planes.hpp"
+#include "basalt/kernels/narrow_bf16.cuh"   // here, not in fp4_dense_ada.cuh: that comes in inside a namespace
 #include "basalt/kernels/silu.cuh"
 
 #include <cuda.h>
@@ -760,7 +761,7 @@ template <bool SWIGLU, bool ADD, bool BF = false, bool F32 = false> void launch(
     ck(cudaGetLastError(), "product");
 }
 
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86
 #include "fp4_dense_ada.cuh"
 #endif  // BASALT_CUDA_CC >= 100
 
@@ -853,12 +854,9 @@ void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const
     p.ld = ld;
     if (add) launch<false, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
     else launch<false, false>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86   // the f16 mma route, sm_80 and up (fp4_dense_ada.cuh)
     if (add) launch_ada<false, true>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
     else launch_ada<false, false>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
-#else
-    (void) w; (void) w_scale; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) add; (void) stream;
-    basalt::log::error("basalt", "fp4 dense requires sm_89+"); std::exit(1);
 #endif
 }
 
@@ -872,11 +870,8 @@ void product_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, 
     p.dst = reinterpret_cast<float*>(dst);
     p.ld = ld;
     launch<false, false, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86
     launch_ada<false, false, true>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
-#else
-    (void) w; (void) w_scale; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) stream;
-    basalt::log::error("basalt", "fp4 dense requires sm_89+"); std::exit(1);
 #endif
 }
 
@@ -890,11 +885,8 @@ void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t
     p.dst = reinterpret_cast<float*>(dst);
     p.ld = ld;
     launch<false, true, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86
     launch_ada<false, true, true>(w, nullptr, w_scale, nullptr, rows, K, act, gs, tokens, dst, ld, nullptr, (cudaStream_t) stream);
-#else
-    (void) w; (void) w_scale; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) stream;
-    basalt::log::error("basalt", "fp4 dense requires sm_89+"); std::exit(1);
 #endif
 }
 
@@ -929,11 +921,8 @@ void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const flo
     p.hdst = reinterpret_cast<__nv_bfloat16*>(dst);
     p.ld = ld;
     launch<true, false>(p, w_gate, w_up, rows, K, act, tokens, (cudaStream_t) stream);
-#elif BASALT_CUDA_CC >= 89
+#elif BASALT_CUDA_CC >= 86
     launch_ada<true, false>(w_gate, w_up, s_gate, s_up, rows, K, act, gs, tokens, dst, ld, amax, (cudaStream_t) stream);
-#else
-    (void) w_gate; (void) w_up; (void) s_gate; (void) s_up; (void) rows; (void) K; (void) act; (void) gs; (void) tokens; (void) dst; (void) ld; (void) stream; (void) amax;
-    basalt::log::error("basalt", "fp4 dense requires sm_89+"); std::exit(1);
 #endif
 }
 
@@ -963,10 +952,13 @@ void swiglu_quantize_static(const void* w_gate, const void* w_up, const float* s
         std::exit(1);
     }
 #if BASALT_CUDA_CC < 100
-    // sm_89: the int8 kernel quantizes the SwiGLU as quantize_static would, in its epilogue
-    const AdaQuant q{(uint8_t*) out, (uint8_t*) out + (size_t) tokens * (size_t) (rows / 2), out_gs, input_scale};
-    launch_ada<true, false, false, true>(w_gate, w_up, s_gate, s_up, rows, K, act, gs, tokens, nullptr, rows, nullptr,
-                                         (cudaStream_t) stream, q);
+    // below sm_100: SwiGLU in fp32 to scratch, then quantize_static rounds it
+    float* f32 = nullptr;
+    ck(cudaMallocAsync((void**) &f32, (size_t) tokens * (size_t) rows * sizeof(float), (cudaStream_t) stream),
+       "swiglu scratch");
+    swiglu_f32(w_gate, w_up, s_gate, s_up, rows, K, act, gs, tokens, f32, rows, stream);
+    quantize_static(f32, tokens, rows, rows, input_scale, out, out_gs, stream);
+    ck(cudaFreeAsync(f32, (cudaStream_t) stream), "swiglu scratch");
 #else
     Params p{};
     p.gs = gs;
