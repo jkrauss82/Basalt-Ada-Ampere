@@ -7,6 +7,7 @@
 #include "models/deepseek41/prefill_ffn_internal.hpp"
 
 #include "basalt/artifact/dequant.hpp"
+#include "basalt/prefill/moe_mxfp8.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -317,26 +318,33 @@ int run() {
         v.expect(s.m.shared_attn_batch(0) == nullptr && s.m.shared_attn_batch_cap(0) == 0,
                  "clear_shared_prefill releases shared AttnBatch");
     }
-    // MXFP8 weights take a longer chunk in larger pieces: its rows are those of the halves
-    s.shared_mxfp8();
-    {
-        constexpr int kHalf = kSharedRows;
-        need(ops.open_batch(1024, err), "the batch workspace again");
-        PromptShared wide(s.m, ops, 2 * kHalf);
-        std::vector<float> base;
-        dstest::Dev<float> in(dstest::randn(2 * kHalf * E, 21)), whole(2 * kHalf * E), halves(2 * kHalf * E);
-        for (int i = -1; i < (int) s.mats.size(); ++i) {
-            const At at = i < 0 ? At::Gate : s.mats[(size_t) i].at;
-            if (at != At::Gate && at != At::Up && at != At::Down && at != At::DownAfter) continue;
-            ops.set_adapter(i);
-            need(wide.f.shared(0, 2 * kHalf, in.p, whole.p, s.st, err) && wide.f.shared(0, kHalf, in.p, halves.p, s.st, err) &&
-                 wide.f.shared(0, kHalf, in.p + kHalf * E, halves.p + kHalf * E, s.st, err) && cudaDeviceSynchronize() == cudaSuccess, "a long chunk");
-            const std::vector<float> got = whole.down();
-            if (i < 0) base = got;
-            const double off = dstest::compare(got, halves.down()).rms_rel;
-            std::printf("%-28s 2048 rows at once against 1024 twice: %.2g\n", i < 0 ? "no adapter, MXFP8" : s.mats[(size_t) i].name.c_str(), off);
-            v.expect(off < 1e-5 && (i < 0 || dstest::compare(got, base).rms_rel > 0.2), "a long chunk of the shared expert");
+    // MXFP8 weights take a longer chunk in larger pieces: its rows are those of the halves.
+    // A build without the FP8 block-scaled MMA has only the widening stubs (mxfp8::built() is false) and
+    // mmq::supported(kMxfp8) follows it, so the prompt MMQ path does not carry this format: the section
+    // below covers a route that does not exist here and is left out, rather than failing on its absence.
+    if (basalt::prefill::mxfp8::built()) {
+        s.shared_mxfp8();
+        {
+            constexpr int kHalf = kSharedRows;
+            need(ops.open_batch(1024, err), "the batch workspace again");
+            PromptShared wide(s.m, ops, 2 * kHalf);
+            std::vector<float> base;
+            dstest::Dev<float> in(dstest::randn(2 * kHalf * E, 21)), whole(2 * kHalf * E), halves(2 * kHalf * E);
+            for (int i = -1; i < (int) s.mats.size(); ++i) {
+                const At at = i < 0 ? At::Gate : s.mats[(size_t) i].at;
+                if (at != At::Gate && at != At::Up && at != At::Down && at != At::DownAfter) continue;
+                ops.set_adapter(i);
+                need(wide.f.shared(0, 2 * kHalf, in.p, whole.p, s.st, err) && wide.f.shared(0, kHalf, in.p, halves.p, s.st, err) &&
+                     wide.f.shared(0, kHalf, in.p + kHalf * E, halves.p + kHalf * E, s.st, err) && cudaDeviceSynchronize() == cudaSuccess, "a long chunk");
+                const std::vector<float> got = whole.down();
+                if (i < 0) base = got;
+                const double off = dstest::compare(got, halves.down()).rms_rel;
+                std::printf("%-28s 2048 rows at once against 1024 twice: %.2g\n", i < 0 ? "no adapter, MXFP8" : s.mats[(size_t) i].name.c_str(), off);
+                v.expect(off < 1e-5 && (i < 0 || dstest::compare(got, base).rms_rel > 0.2), "a long chunk of the shared expert");
+            }
         }
+    } else {
+        std::printf("MXFP8 long chunk: no block-scaled MMA in this build (needs sm_89 or newer): section skipped\n");
     }
     std::printf(v.failures ? "FAILED (%d)\n" : "PASS\n", v.failures);
     return v.failures ? 1 : 0;
